@@ -230,6 +230,12 @@ pre { background: #101619; border: 1px solid var(--line); color: #dae8ef; border
 .syntax-number { color: #ffd495; }
 .syntax-delimiter { color: #9cdae7; }
 .chat-attachments { display: grid; gap: .35rem; }
+.chat-attachment-row { display: flex; align-items: center; gap: .2rem; }
+.chat-attachment-row > .chat-attachment { flex: 1; min-width: 0; }
+.chat-attachment-row > .muted { padding: .25rem 0; }
+.room-workspace:not(.room-admin) .room-admin-only { display: none; }
+.hidden-upload-list { display: grid; gap: .55rem; list-style: none; margin: 0; padding: 0; }
+.hidden-upload-list li { display: flex; gap: .75rem; align-items: center; justify-content: space-between; }
 .msg-text + .chat-attachments, .message-summary + .chat-attachments { margin-top: .45rem; }
 .chat-attachment { display: flex; justify-content: flex-start; text-align: left; min-width: min(17rem, 100%); max-width: 100%; padding: .32rem .58rem .32rem .32rem; gap: .55rem; border-color: #82918a40; background: #11171866; }
 .chat-attachment:hover { background: #171f23; border-color: #82918a75; }

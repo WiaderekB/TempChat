@@ -84,8 +84,32 @@ export function attachmentSize(packet) {
   return packet.entries.reduce((total, { file }) => total + (file?.size ?? 0), 0);
 }
 
+async function uploadConflicts(base, packets) {
+  const items = packets.map(({ name, kind }) => ({ name, kind }));
+  const { conflicts } = await request(base + 'share-conflicts', { method: 'POST', data: { items } });
+  return conflicts;
+}
+
+export async function resolveShareConflicts(base, packets) {
+  const conflicts = await uploadConflicts(base, packets);
+  const resolved = [];
+  for (const [index, packet] of packets.entries()) {
+    const conflict = conflicts[index];
+    if (!conflict) {
+      resolved.push(packet);
+      continue;
+    }
+    const options = [['copy', 'Save as copy', conflict.version ? '' : 'primary']];
+    if (conflict.version) options.unshift(['version', 'New version', 'primary']);
+    const mode = await choose('Name already in use', packet.name, options);
+    if (!mode) return null;
+    resolved.push({ ...packet, mode });
+  }
+  return resolved;
+}
+
 export function shareAttachments(base, text, packets, onProgress) {
-  const bodies = packets.map((packet) => packetBody(packet));
+  const bodies = packets.map((packet) => packetBody(packet, packet.mode));
   const batch = framedBody({ text, sizes: bodies.map(({ size }) => size) }, bodies);
   if (batch.size > MAX_BYTES + MAX_HEADER + 4) throw new Error('The attachments exceed the upload limit.');
   return upload(base + 'share', batch, onProgress);
@@ -134,10 +158,10 @@ export function assetCover(kind, name) {
   return cover;
 }
 
-export function resources(base, afterUpload) {
+export function resources(base, afterUpload, hideUpload) {
   const viewer = assetBrowser(base, afterUpload, (prefix, name, entries) => request(prefix + '/files', {
     method: 'POST', data: packetBody({ name, kind: 'folder', entries }),
-  }));
+  }), hideUpload);
   const search = $('asset-search');
   const list = $('resources');
   const empty = $('assets-empty');
@@ -239,15 +263,14 @@ export function resources(base, afterUpload) {
     } catch (error) {
       if (error.status !== 409) throw error;
     }
-    const current = await request(base + 'catalog');
-    const existing = current.files.find((item) => item.name === packet.name.normalize('NFC'));
-    const options = [['copy', 'Save a copy', '']];
+    const [conflict] = await uploadConflicts(base, [packet]);
+    const options = [['copy', 'Save as copy', '']];
     const description = element('div', '', 'dialog-form');
     const notes = element('input');
     notes.id = 'revision-note';
     notes.maxLength = 200;
-    if (existing?.kind === packet.kind) {
-      options.unshift(['version', 'Replace', 'primary']);
+    if (conflict?.version) {
+      options.unshift(['version', 'New version', 'primary']);
       const label = element('label', 'Version note (optional)');
       label.htmlFor = notes.id;
       description.append(label, notes);
@@ -315,5 +338,6 @@ export function resources(base, afterUpload) {
   more.addEventListener('click', () => { if (nextPage) run(more, nextPage); });
 
   return { render, navigate: viewer.navigate, openAsset: viewer.open, focusSearch: viewer.focusSearch,
+    refreshVisibility: viewer.refreshVisibility,
     finishEditing: viewer.finishEditing, saveEdit: viewer.saveEdit };
 }

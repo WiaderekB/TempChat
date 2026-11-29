@@ -324,7 +324,7 @@ function diffContent(data, from, version, split) {
   return result;
 }
 
-export function assetBrowser(base, afterWrite, uploadFiles) {
+export function assetBrowser(base, afterWrite, uploadFiles, hideUpload) {
   const screen = $('asset-screen');
   const workspace = $('asset-workspace');
   const controls = $('asset-controls');
@@ -457,6 +457,18 @@ export function assetBrowser(base, afterWrite, uploadFiles) {
     location.hash = assetHash({ ...active.route, ...updates });
   }
 
+  function refreshVisibility(changes) {
+    const route = readRoute(activeHash);
+    if (!route || !changes.some((item) => item.asset === route.id)) return;
+    assetCache = undefined;
+    treeCache = undefined;
+    if (changes.some((item) => item.asset === route.id && item.num === route.version && item.hidden)) {
+      location.hash = '#assets';
+    } else if (route.mode !== 'edit') {
+      void load(route, ++generation);
+    }
+  }
+
   function setTreeOpen(openTree) {
     screen.classList.toggle('tree-open', openTree);
     toggleTree.setAttribute('aria-expanded', String(openTree));
@@ -500,6 +512,9 @@ export function assetBrowser(base, afterWrite, uploadFiles) {
       assetCache = asset;
       const revision = asset.history.find(({ num }) => num === route.version);
       if (!revision) throw new Error('Version not found.');
+      if (route.from && !asset.history.some(({ num }) => num === route.from)) {
+        route.from = asset.history.find(({ num }) => num < route.version)?.num ?? 0;
+      }
       const prefix = url + '/' + route.version;
       const folder = asset.kind === 'folder';
       const comparing = route.mode === 'changes';
@@ -575,6 +590,11 @@ export function assetBrowser(base, afterWrite, uploadFiles) {
     const download = prefix + '/download' + (selectedFile ? queryPath(route.path) : '');
     actions.replaceChildren(iconControl(link('', download, 'button quiet'), 'download',
       selectedFile ? 'Download file' : asset.kind === 'folder' ? 'Download ZIP' : 'Download'));
+    if (asset.kind !== 'code' && route.mode !== 'edit') {
+      const upload = { asset: asset.id, name: asset.name, num: route.version };
+      const style = active.revision.mine ? 'quiet' : 'quiet room-admin-only';
+      actions.append(iconControl(button('', () => hideUpload(upload), style), 'eyeOff', 'Hide this version'));
+    }
     if (route.version !== asset.history[0].num) actions.append(button('Restore', async () => {
       const confirmed = await choose('Restore version', 'A copy of v' + route.version + ' will become the latest version.',
         [['restore', 'Restore version', 'primary']]);
@@ -1059,5 +1079,5 @@ export function assetBrowser(base, afterWrite, uploadFiles) {
     });
   }
 
-  return { open, navigate, focusSearch, finishEditing, saveEdit };
+  return { open, navigate, focusSearch, finishEditing, saveEdit, refreshVisibility };
 }

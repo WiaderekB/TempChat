@@ -194,7 +194,7 @@ class TempChatTest(unittest.TestCase):
         file = make_packet('notes.txt', 'file', {'notes.txt': b'original'})
         self.save(file)
         project = make_packet('Project', 'folder', {'sub/a.txt': b'nested', 'empty': None})
-        upload = make_share('**Check both**', file, project)
+        upload = make_share('**Check both**', make_packet('notes.txt', 'file', {'notes.txt': b'original'}, 'copy'), project)
         self.call(self.ola, 401, 'POST', base + 'share', upload)
         saved = self.call(self.ala, 200, 'POST', base + 'share', upload)['attachments']
         self.assertEqual([(item['kind'], item['name']) for item in saved],
@@ -213,6 +213,96 @@ class TempChatTest(unittest.TestCase):
         catalog = self.call(self.ala, 200, 'GET', base + 'catalog')
         self.assertNotIn('second.txt', {item['name'] for item in catalog['files']})
         self.call(self.ala, 200, 'POST', base + 'share', make_share('', extra))
+
+    def test_chat_share_name_conflicts_require_an_explicit_choice_and_preserve_batch_atomicity(self):
+        base = self.room()
+        original = self.save(make_packet('report.txt', 'file', {'report.txt': b'original'}))
+        items = [{'name': 'fresh.txt', 'kind': 'file'}, {'name': 'report.txt', 'kind': 'file'},
+                 {'name': 'report.txt', 'kind': 'folder'}]
+        self.assertEqual(self.call(self.ala, 200, 'POST', base + 'share-conflicts', {'items': items}),
+                         {'conflicts': [None, {'version': True}, {'version': False}]})
+        fresh = make_packet('fresh.txt', 'file', {'fresh.txt': b'draft'})
+        report = {'report.txt': b'edited'}
+        self.call(self.ala, 409, 'POST', base + 'share', make_share('draft', fresh, make_packet('report.txt', 'file', report)))
+        self.assertEqual([item['name'] for item in self.call(self.ala, 200, 'GET', base + 'catalog')['files']], ['report.txt'])
+        updated = make_packet('report.txt', 'file', report, 'version')
+        copy = make_packet('report.txt', 'file', report, 'copy')
+        reserved = make_packet('report (2).txt', 'file', {'report (2).txt': b'explicit name'})
+        saved = self.call(self.ala, 200, 'POST', base + 'share', make_share('caption', updated, copy, reserved))['attachments']
+        self.assertEqual((saved[0]['asset'], saved[0]['num']), (original['asset'], 2))
+        self.assertEqual([item['name'] for item in saved], ['report.txt', 'report (3).txt', 'report (2).txt'])
+        self.assertEqual(self.call(self.ala, 200, 'GET', base + f'assets/{original["asset"]}/1/download'), b'original')
+        duplicate = {'items': [{'name': 'brand-new.txt', 'kind': 'file'}] * 2}
+        self.assertEqual(self.call(self.ala, 200, 'POST', base + 'share-conflicts', duplicate),
+                         {'conflicts': [None, {'version': True}]})
+
+    def test_hide_upload_keeps_caption_and_previous_versions_and_supports_restore(self):
+        base = self.room()
+        self.call(self.ola, 200, 'POST', base + 'join', {'nick': 'Ala'})
+        name = 'report.txt'
+        first = self.save(make_packet(name, 'file', {name: b'earlier'}))
+        updated = make_packet(name, 'file', {name: b'mistake'}, 'version')
+        extra = make_packet('private.pdf', 'file', {'private.pdf': b'temporary'})
+        self.call(self.ala, 200, 'POST', base + 'share', make_share('Keep this caption', updated, extra))
+        asset_url = base + f'assets/{first["asset"]}'
+        mutation = asset_url + '/2/visibility'
+        self.call(self.ola, 403, 'POST', mutation, {'hidden': True})
+        self.call(self.ala, 200, 'POST', mutation, {'hidden': True})
+        self.call(self.ala, 200, 'POST', mutation, {'hidden': True})
+        self.assertEqual(self.call(self.ola, 200, 'GET', base + 'state')['room']['upload_revision'], 1)
+        hidden = self.call(self.ola, 200, 'GET', base + 'upload-visibility?after=0')
+        self.assertEqual([(item['asset'], item['num'], item['hidden'], item['name']) for item in hidden],
+                         [(first['asset'], 2, 1, None)])
+        self.assertEqual(self.call(self.ola, 200, 'GET', base + 'hidden-uploads'), [])
+        self.assertEqual([row['num'] for row in self.call(self.ala, 200, 'GET', base + 'hidden-uploads')], [2])
+        self.assertEqual([row['num'] for row in self.call(self.ola, 200, 'GET', asset_url)['history']], [1])
+        self.assertEqual(self.call(self.ola, 200, 'GET', asset_url + '/1/download'), b'earlier')
+        for path in ('download', 'preview', 'edit'):
+            self.call(self.ola, 404, 'GET', asset_url + '/2/' + path)
+        last = self.call(self.ola, 200, 'GET', base + 'messages')[-1]
+        self.assertEqual(last['body'], 'Keep this caption')
+        self.assertEqual(last['attachments'][0], {'asset': first['asset'], 'num': 2, 'hidden': True})
+        self.assertEqual(last['attachments'][1]['name'], 'private.pdf')
+        search = self.call(self.ola, 200, 'GET', base + 'message-search?q=caption')
+        self.assertEqual(search['items'][0]['files'], 'private.pdf')
+        self.assertEqual(len(self.call(self.ola, 200, 'GET', base + 'message-search?q=report.txt')['items']), 1)
+        known = '/api/admin/rooms/' + self.code + f'/assets/{first["asset"]}/2/visibility'
+        self.call(self.admin, 200, 'POST', known, {'hidden': False})
+        self.assertEqual(self.call(self.ola, 200, 'GET', asset_url + '/2/download'), b'mistake')
+        changes = self.call(self.ola, 200, 'GET', base + 'upload-visibility?after=1')
+        self.assertEqual([(item['hidden'], item['name']) for item in changes], [(0, name)])
+        self.call(self.ala, 200, 'POST', mutation, {'hidden': True})
+        next_version = self.save(make_packet(name, 'file', {name: b'corrected'}, 'version'))
+        self.assertEqual(next_version['num'], 3)
+        self.assertIn('+corrected', self.call(self.ola, 200, 'GET', asset_url + '/3/changes?path=report.txt')['text'])
+
+    def test_only_hidden_upload_can_be_replaced_under_its_existing_name(self):
+        base = self.room()
+        name = 'report.txt'
+        first = self.save(make_packet(name, 'file', {name: b'wrong'}))
+        asset_url = base + f'assets/{first["asset"]}'
+        self.call(self.ala, 200, 'POST', asset_url + '/1/visibility', {'hidden': True})
+        self.call(self.ala, 404, 'GET', asset_url)
+        self.assertEqual(self.call(self.ala, 200, 'GET', base + 'catalog')['files'], [])
+        self.assertEqual(self.call(self.ala, 200, 'POST', base + 'share-conflicts',
+                                   {'items': [{'name': name, 'kind': 'file'}]}), {'conflicts': [{'version': True}]})
+        packet = make_packet(name, 'file', {name: b'corrected'}, 'version')
+        uploaded = self.call(self.ala, 200, 'POST', base + 'share', make_share('', packet))['attachments'][0]
+        self.assertEqual((uploaded['name'], uploaded['asset'], uploaded['num']), (name, first['asset'], 2))
+        self.call(self.ala, 404, 'GET', asset_url + '/1/download')
+
+    def test_migrates_ownership_of_existing_uploaded_files(self):
+        base = self.room()
+        one = self.save(make_packet('existing.txt', 'file', {'existing.txt': b'file'}))
+        packet = make_packet('shared.txt', 'file', {'shared.txt': b'share'})
+        two = self.call(self.ala, 200, 'POST', base + 'share', make_share('', packet))['attachments'][0]
+        with closing(self.app.connect()) as db:
+            db.execute('ALTER TABLE versions DROP COLUMN uploader')
+        self.ala.app = App(self.directory, PASSWORD, ORIGIN, sweep=False)
+        for item in (one, two):
+            path = base + f'assets/{item["asset"]}'
+            self.assertTrue(self.call(self.ala, 200, 'GET', path)['history'][0]['mine'])
+            self.call(self.ala, 200, 'POST', path + '/1/visibility', {'hidden': True})
 
     def test_latex_compiles_the_selected_snapshot_with_its_dependencies(self):
         base = self.room()
@@ -353,7 +443,10 @@ class TempChatTest(unittest.TestCase):
             database = Path(directory, 'rooms.sqlite3')
             schema = Path(__file__).resolve().parents[1].joinpath('schema.sql').read_text()
             legacy = (schema.replace(", lang TEXT NOT NULL DEFAULT ''", '')
-                      .replace(', sender TEXT, attachments TEXT', '').replace(', close_at INTEGER, history_id TEXT', ''))
+                      .replace(', sender TEXT, attachments TEXT', '')
+                      .replace(', close_at INTEGER, history_id TEXT,\n upload_revision INTEGER NOT NULL DEFAULT 0', '')
+                      .replace('\n uploader TEXT, hidden INTEGER NOT NULL DEFAULT 0, visibility_revision INTEGER NOT NULL DEFAULT 0,',
+                               '\n'))
             now = int(time.time())
             with closing(sqlite3.connect(database)) as db, db:
                 db.executescript(legacy)

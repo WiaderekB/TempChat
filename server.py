@@ -122,19 +122,27 @@ class App:
             db.executescript((ROOT/'schema.sql').read_text())
             with db:
                 db.execute('BEGIN IMMEDIATE')
+                migrate_uploaders = False
                 for table, name, declaration in (
                     ('rooms', 'close_at', 'INTEGER'),
                     ('rooms', 'history_id', 'TEXT'),
+                    ('rooms', 'upload_revision', 'INTEGER NOT NULL DEFAULT 0'),
                     ('messages', 'sender', 'TEXT'),
                     ('messages', 'attachments', 'TEXT'),
                     ('versions', 'lang', "TEXT NOT NULL DEFAULT ''"),
+                    ('versions', 'uploader', 'TEXT'),
+                    ('versions', 'hidden', 'INTEGER NOT NULL DEFAULT 0'),
+                    ('versions', 'visibility_revision', 'INTEGER NOT NULL DEFAULT 0'),
                 ):
                     columns = {column['name'] for column in db.execute(f'PRAGMA table_info({table})')}
                     if name not in columns:
                         db.execute(f'ALTER TABLE {table} ADD COLUMN {name} {declaration}')
+                        migrate_uploaders |= name == 'uploader'
                 db.execute('UPDATE rooms SET history_id=lower(hex(randomblob(16))) WHERE history_id IS NULL')
                 db.execute('CREATE UNIQUE INDEX IF NOT EXISTS room_history ON rooms(history_id)')
                 assets.migrate_snippets(db)
+                if migrate_uploaders:
+                    assets.migrate_uploaders(db)
         if sweep:
             threading.Thread(target=self.sweeper,daemon=True).start()
 
@@ -259,7 +267,8 @@ class App:
                 finally:
                     self.uploads.release()
             compiling = method == 'POST' and action.endswith('/latex')
-            db.execute('BEGIN IMMEDIATE' if (method != 'GET' and not compiling) or action == 'state' else 'BEGIN')
+            writing = method != 'GET' and not compiling and action != 'share-conflicts'
+            db.execute('BEGIN IMMEDIATE' if writing or action == 'state' else 'BEGIN')
             if action == 'join' and method == 'POST':
                 self.throttle(req,'join',45)
                 info = self.room(db,room,now)
@@ -306,6 +315,12 @@ class App:
                 items = assets.catalog(db, room)
                 return {'files': [item for item in items if item['kind'] != 'code'],
                         'codes': [item for item in items if item['kind'] == 'code']}
+            if action == 'share-conflicts' and method == 'POST':
+                return assets.share_conflicts(db, room, req.body(32768).get('items'))
+            if action == 'upload-visibility' and method == 'GET':
+                return assets.changed_uploads(db, room, message_id(req.arg('after', '0')))
+            if action == 'hidden-uploads' or action.endswith('/visibility'):
+                return self.moderate_uploads(db, req, room, action, member['token'])
             if action in ('search', 'message-search') and method == 'GET':
                 require(self.searches.acquire(blocking=False), 503, 'Other searches are running. Try again shortly.')
                 try:
@@ -358,9 +373,20 @@ class App:
         db.execute('UPDATE rooms SET expires=?+hours*3600 WHERE code=? AND close_at IS NULL',(now+PRESENCE,room))
 
     @staticmethod
+    def moderate_uploads(db, req, room, action, actor=None):
+        if action == 'hidden-uploads' and req.method == 'GET':
+            return assets.hidden_uploads(db, room, actor)
+        match = re.fullmatch(r'assets/([1-9][0-9]{0,18})/([1-9][0-9]{0,18})/visibility', action)
+        require(match and req.method == 'POST', 404, 'Upload action not found.')
+        hidden = req.body(128).get('hidden')
+        require(type(hidden) is bool, 400, 'Choose whether to hide this upload.')
+        return assets.upload_visibility(db, room, message_id(match[1]), message_id(match[2]), hidden, actor)
+
+    @staticmethod
     def messages(db,req,room,token):
         query = ('SELECT m.id,m.room,m.kind,m.author,m.body,m.lang,m.asset,m.num,m.created,m.attachments,a.name,a.kind AS asset_kind,'
-                 'coalesce(m.sender=?,0) AS mine FROM messages m LEFT JOIN assets a ON a.id=m.asset WHERE m.room=?')
+                 'coalesce(m.sender=?,0) AS mine,coalesce(v.hidden,0) AS upload_hidden FROM messages m '
+                 'LEFT JOIN assets a ON a.id=m.asset LEFT JOIN versions v ON v.asset=m.asset AND v.num=m.num WHERE m.room=?')
         around = req.arg('around')
         if around:
             target = message_id(around)
@@ -374,8 +400,20 @@ class App:
             batch = rows(db.execute(query+' AND m.id<? ORDER BY m.id DESC LIMIT 80', (token, room, before)))[::-1]
         for item in batch:
             if attachments := item.pop('attachments'):
-                item['attachments'] = json.loads(attachments)
+                item['attachments'] = App.chat_attachments(db, attachments)
+            if item.pop('upload_hidden'):
+                item['name'] = None
+                item['attachments'] = [{'asset': item['asset'], 'num': item['num'], 'hidden': True}]
         return batch
+
+    @staticmethod
+    def chat_attachments(db, packed):
+        items = json.loads(packed) if packed else []
+        for index, item in enumerate(items):
+            if db.execute('SELECT 1 FROM versions WHERE asset=? AND num=? AND hidden=1',
+                          (item['asset'], item['num'])).fetchone():
+                items[index] = {'asset': item['asset'], 'num': item['num'], 'hidden': True}
+        return items
 
     @staticmethod
     def search_messages(db, req, room):
@@ -384,16 +422,18 @@ class App:
         term = fold_text(query)
         before = message_id(req.arg('before', str(LAST_MESSAGE)))
         hits = rows(db.execute(
-            'SELECT m.id,m.author,m.created,m.body,a.name,m.attachments '
-            'FROM messages m LEFT JOIN assets a ON a.id=m.asset WHERE m.room=? AND m.id<? AND ('
+            'SELECT m.id,m.author,m.created,m.body,a.name,m.attachments FROM messages m '
+            'LEFT JOIN versions v ON v.asset=m.asset AND v.num=m.num '
+            'LEFT JOIN assets a ON a.id=m.asset AND coalesce(v.hidden,0)=0 WHERE m.room=? AND m.id<? AND ('
             'instr(fold_text(m.body),?)>0 OR instr(fold_text(m.author),?)>0 OR instr(fold_text(a.name),?)>0 OR '
-            'EXISTS (SELECT 1 FROM json_each(m.attachments) WHERE instr(fold_text(json_extract(value,'
-            "'$.name')),?)>0)) ORDER BY m.id DESC LIMIT ?",
+            "EXISTS (SELECT 1 FROM json_each(m.attachments) item JOIN versions av "
+            "ON av.asset=json_extract(item.value,'$.asset') AND av.num=json_extract(item.value,'$.num') AND av.hidden=0 "
+            "WHERE instr(fold_text(json_extract(item.value,'$.name')),?)>0)) ORDER BY m.id DESC LIMIT ?",
             (room, before, term, term, term, term, CHAT_SEARCH_PAGE + 1)))
         page = hits[:CHAT_SEARCH_PAGE]
         for hit in page:
             body = ' '.join(hit.pop('body').split())
-            names = [item['name'] for item in json.loads(hit.pop('attachments') or '[]')]
+            names = [item['name'] for item in App.chat_attachments(db, hit.pop('attachments')) if not item.get('hidden')]
             if name := hit.pop('name'):
                 names.append(name)
             match = fold_text(body).find(term)
@@ -422,6 +462,10 @@ class App:
             db.execute('DELETE FROM admins WHERE token=?',(req.cookie('admin'),))
             self.set_cookie(req,'admin','','/api/admin/',0)
             return {'ok':True}
+        moderation = re.fullmatch(r'rooms/([0-9]{6})/(hidden-uploads|assets/[0-9]+/[0-9]+/visibility)', action)
+        if moderation:
+            self.room(db, moderation[1], now)
+            return self.moderate_uploads(db, req, moderation[1], moderation[2])
         if action == 'rooms' and method == 'GET':
             return rows(db.execute('SELECT r.*,(SELECT count(*) FROM members WHERE room=r.code AND seen>?) AS online '
                                    'FROM rooms r WHERE expires>? ORDER BY created DESC,code',(now-PRESENCE,now)))
@@ -473,7 +517,9 @@ class App:
         if not op and req.method == 'GET':
             obj = db.execute('SELECT * FROM assets WHERE id=? AND room=?',(asset,room)).fetchone()
             require(obj,404,'Asset not found.')
-            history = rows(db.execute('SELECT num,author,created,note,size,lang FROM versions WHERE asset=? ORDER BY num DESC',(asset,)))
+            history = rows(db.execute('SELECT num,author,created,note,size,lang,coalesce(uploader=?,0) AS mine '
+                                      'FROM versions WHERE asset=? AND hidden=0 ORDER BY num DESC', (member['token'], asset)))
+            require(history, 404, 'Asset not found.')
             return {**dict(obj),'history':history}
         row, manifest = assets.snapshot(db,room,asset,num)
         path = req.arg('path')
@@ -499,7 +545,8 @@ class App:
             return assets.revision(db,room,asset,member,now,f'Restored v{num}',manifest,row['size'],snippet,row['lang'])
         require(req.method == 'GET' and op != 'restore',405,'Method not allowed.')
         if op == 'changes':
-            base = req.arg('from', str(int(num)-1))
+            base = req.arg('from') or str(db.execute(
+                'SELECT coalesce(max(num),0) FROM versions WHERE asset=? AND num<? AND hidden=0', (asset, num)).fetchone()[0])
             require(re.fullmatch(r'[0-9]{1,19}', base) and int(base) < int(num),
                     400, 'Choose an earlier version to compare.')
             old = assets.snapshot(db, room, asset, int(base))[1] if int(base) else {}

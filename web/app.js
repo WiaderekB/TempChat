@@ -1,6 +1,7 @@
 import { $, element, button, link, request, run, formAction, notify, showError, present, choose,
   copyText, dateTime, codeBlock, selectLanguage, snippetPicker, iconControl, formatBytes, glyph } from './ui.js';
-import { resources, uploadPickers, assetCover, attachmentSize, limitAttachments, shareAttachments, readDrop } from './files.js';
+import { resources, uploadPickers, assetCover, attachmentSize, limitAttachments,
+  resolveShareConflicts, shareAttachments, readDrop } from './files.js';
 import { markdownHtml } from './markdown.mjs';
 
 const viewIds = ['join-view', 'room-view', 'login-view', 'admin-view'];
@@ -250,7 +251,7 @@ function activateRoom(code, initial) {
   const settingsName = $('manage-name');
   const expiry = closureFields('manage');
   $('manage-expiry').append(expiry.node);
-  const assets = resources(base, refreshSoon);
+  const assets = resources(base, refreshSoon, hideUpload);
   let mode = 'text';
   let attachments = [];
   let picking = false;
@@ -258,6 +259,7 @@ function activateRoom(code, initial) {
   let last = 0;
   let first = 0;
   let catalogAt = null;
+  let uploadRevision = initial.room.upload_revision;
   let timer;
   let alive = true;
   let polling = false;
@@ -320,6 +322,69 @@ function activateRoom(code, initial) {
     assets.openAsset(id, version);
   }
 
+  function moderationPath() {
+    return manageLink.hidden ? base : adminRoomAPI(code) + '/';
+  }
+
+  async function setUploadHidden(item, hidden) {
+    await request(moderationPath() + 'assets/' + item.asset + '/' + item.num + '/visibility', {
+      method: 'POST', data: { hidden },
+    });
+    refreshSoon();
+  }
+
+  async function hideUpload(item) {
+    const confirm = await choose('Hide uploaded version?', item.name + ' · v' + item.num,
+      [['hide', 'Hide for everyone', 'danger']],
+      element('p', 'This version will be hidden from Chat and Assets. You can bring it back from Hidden uploads.', 'muted'));
+    if (!confirm) return;
+    await setUploadHidden(item, true);
+    notify('Upload hidden.');
+  }
+
+  $('hidden-uploads').addEventListener('click', async () => {
+    const modal = present('Hidden uploads');
+    await load();
+
+    async function load() {
+      modal.error('');
+      try {
+        const items = await request(moderationPath() + 'hidden-uploads');
+        if (!modal.el.open || !modal.body.isConnected) return;
+        if (!items.length) {
+          modal.body.replaceChildren(element('p', 'No hidden uploads you can restore.', 'muted'));
+          return;
+        }
+        const list = element('ul', '', 'hidden-upload-list');
+        for (const item of items) {
+          const row = element('li');
+          row.append(attachmentLabel(item), button('Show again', async () => {
+            await setUploadHidden(item, false);
+            await load();
+            notify('Upload visible again.');
+          }));
+          list.append(row);
+        }
+        modal.body.replaceChildren(list);
+      } catch (error) {
+        modal.error(error.message);
+      }
+    }
+  });
+
+  function renderAttachment(slot, item) {
+    if (item.hidden) {
+      slot.replaceChildren(element('span', 'Attachment hidden', 'muted'));
+      return;
+    }
+    const card = button('', () => openChatAsset(item.asset, item.num), 'chat-attachment');
+    card.append(assetCover(item.kind, item.name), attachmentLabel(item));
+    slot.replaceChildren(card);
+    if (slot.dataset.context === 'true') return;
+    const style = slot.dataset.mine === 'true' ? 'quiet' : 'quiet room-admin-only';
+    slot.append(iconControl(button('', () => hideUpload(item), style), 'eyeOff', 'Hide ' + item.name + ' · v' + item.num));
+  }
+
   function message(data, context = false) {
     const row = element('li', '', 'message' + (data.mine ? ' is-mine' : ''));
     const content = element('div', '', 'message-content' + (data.kind === 'code' ? ' has-code' : ''));
@@ -346,9 +411,12 @@ function activateRoom(code, initial) {
       if (data.kind === 'share' && data.body.trim()) appendMessageText(bubble, data, context);
       const cards = element('div', '', 'chat-attachments');
       for (const item of data.attachments ?? [{ ...data, kind: data.asset_kind }]) {
-        const card = button('', () => openChatAsset(item.asset, item.num), 'chat-attachment');
-        card.append(assetCover(item.kind, item.name), attachmentLabel(item));
-        cards.append(card);
+        const slot = element('div', '', 'chat-attachment-row');
+        slot.dataset.upload = item.asset + ':' + item.num;
+        slot.dataset.context = String(context);
+        slot.dataset.mine = String(Boolean(data.mine));
+        renderAttachment(slot, item);
+        cards.append(slot);
       }
       bubble.append(cards);
       if (data.kind === 'asset' && data.body) bubble.append(element('p', data.body, 'msg-text muted attachment-note'));
@@ -556,6 +624,7 @@ function activateRoom(code, initial) {
 
   function showManagementLink(allowed) {
     if (!allowed) roomSettings = undefined;
+    $('room-view').classList.toggle('room-admin', allowed);
     if (manageLink.hidden === !allowed) return;
     manageLink.hidden = !allowed;
     showScreen();
@@ -670,12 +739,24 @@ function activateRoom(code, initial) {
       state(data);
       connected(true);
       if (data.last !== last) await updateChat();
-      if (data.last !== catalogAt) {
+      const visibilityChanged = data.room.upload_revision !== uploadRevision;
+      if (visibilityChanged) {
+        const changes = await request(base + 'upload-visibility?after=' + uploadRevision);
+        if (!alive) return;
+        for (const item of changes) {
+          for (const slot of document.querySelectorAll('[data-upload="' + item.asset + ':' + item.num + '"]')) {
+            renderAttachment(slot, item);
+          }
+        }
+        assets.refreshVisibility(changes);
+      }
+      if (data.last !== catalogAt || visibilityChanged) {
         const catalog = await request(base + 'catalog');
         if (!alive) return;
         assets.render(catalog);
         picker.update(catalog.codes);
         catalogAt = data.last;
+        uploadRevision = data.room.upload_revision;
       }
     } catch (error) {
       if (error.status === 401 || error.status === 404) {
@@ -836,9 +917,11 @@ function activateRoom(code, initial) {
       sendingAttachments = true;
       updateDraft();
       uploadProgress.value = 0;
-      uploadProgress.hidden = false;
       try {
-        await shareAttachments(base, sent, attachments, (percent) => { uploadProgress.value = percent; });
+        const resolved = await resolveShareConflicts(base, attachments);
+        if (!resolved) return;
+        uploadProgress.hidden = false;
+        await shareAttachments(base, sent, resolved, (percent) => { uploadProgress.value = percent; });
         attachments = [];
       } finally {
         uploadProgress.hidden = true;
