@@ -28,6 +28,7 @@ PRESENCE = 90
 MAX_CLOSE_AT = 253402300799  # 9999-12-31T23:59:59Z
 LAST_MESSAGE = 2**63 - 1
 CHAT_SEARCH_PAGE = 25
+ROOM_HISTORY_LIMIT = 25
 STATIC = {'/': 'index.html', '/admin': 'index.html', '/app.js': 'app.js',
           '/files.js': 'files.js', '/ui.js': 'ui.js', '/style.css': 'style.css',
           '/asset-view.js': 'asset-view.js', '/pdf-preview.js': 'pdf-preview.js',
@@ -123,6 +124,7 @@ class App:
                 db.execute('BEGIN IMMEDIATE')
                 for table, name, declaration in (
                     ('rooms', 'close_at', 'INTEGER'),
+                    ('rooms', 'history_id', 'TEXT'),
                     ('messages', 'sender', 'TEXT'),
                     ('messages', 'attachments', 'TEXT'),
                     ('versions', 'lang', "TEXT NOT NULL DEFAULT ''"),
@@ -130,6 +132,8 @@ class App:
                     columns = {column['name'] for column in db.execute(f'PRAGMA table_info({table})')}
                     if name not in columns:
                         db.execute(f'ALTER TABLE {table} ADD COLUMN {name} {declaration}')
+                db.execute('UPDATE rooms SET history_id=lower(hex(randomblob(16))) WHERE history_id IS NULL')
+                db.execute('CREATE UNIQUE INDEX IF NOT EXISTS room_history ON rooms(history_id)')
                 assets.migrate_snippets(db)
         if sweep:
             threading.Thread(target=self.sweeper,daemon=True).start()
@@ -229,6 +233,8 @@ class App:
                     403, 'Request origin is not allowed.')
         now = int(time.time())
         with closing(self.connect()) as db, db:
+            if path == '/api/recent-rooms' and method == 'POST':
+                return self.recent_rooms(db, req, now)
             if path.startswith('/api/admin/'):
                 return self.admin(db,req,now)
             match = re.fullmatch(r'/api/room/([0-9]{6})/(.+)',path)
@@ -256,14 +262,14 @@ class App:
             db.execute('BEGIN IMMEDIATE' if (method != 'GET' and not compiling) or action == 'state' else 'BEGIN')
             if action == 'join' and method == 'POST':
                 self.throttle(req,'join',45)
-                self.room(db,room,now)
+                info = self.room(db,room,now)
                 nick = field(req.body(),'nick',40)
                 token = secrets.token_urlsafe(32)
                 db.execute('DELETE FROM members WHERE token=? AND room=?',(req.cookie('member'),room))
                 db.execute('INSERT INTO members VALUES(?,?,?,?)',(token_hash(token),room,nick,now))
                 self.touch(db,room,now)
                 self.set_cookie(req,'member',token,f'/api/room/{room}/')
-                return {'code':room}
+                return {'code':room, 'history_id':info['history_id']}
             member = self.member(db,req,room,now)
             nick = member['nick']
             if action == 'state' and method == 'GET':
@@ -320,6 +326,20 @@ class App:
                 require(row,404,'Code snippet not found.')
                 return dict(row)
             return self.asset_action(db,req,room,member,now,action)
+
+    @staticmethod
+    def recent_rooms(db, req, now):
+        # Only a prior join or an existing room session provides the unguessable room identifier.
+        ids = req.body(limit=2048).get('history_ids')
+        require(isinstance(ids, list) and len(ids) <= ROOM_HISTORY_LIMIT and
+                all(isinstance(item, str) and re.fullmatch(r'[0-9a-f]{32}', item) for item in ids),
+                400, 'Invalid recent room history.')
+        if not ids:
+            return {'rooms': []}
+        placeholders = ','.join('?' for _ in ids)
+        rooms = rows(db.execute('SELECT history_id,code,title FROM rooms WHERE expires>? '
+                                f'AND history_id IN ({placeholders})', (now, *ids)))
+        return {'rooms': rooms}
 
     @staticmethod
     def room(db,room,now):
@@ -413,8 +433,9 @@ class App:
                 code = f'{secrets.randbelow(1000000):06}'
                 if not db.execute('SELECT 1 FROM rooms WHERE code=?',(code,)).fetchone():
                     break
-            db.execute('INSERT INTO rooms(code,title,hours,created,expires,close_at) VALUES(?,?,?,?,?,?)',
-                       (code, name, hours, now, close_at if close_at is not None else now + hours * 3600, close_at))
+            db.execute('INSERT INTO rooms(code,title,hours,created,expires,close_at,history_id) VALUES(?,?,?,?,?,?,?)',
+                       (code, name, hours, now, close_at if close_at is not None else now + hours * 3600,
+                        close_at, secrets.token_hex(16)))
             return {'code':code}
         match = re.fullmatch(r'rooms/(\d{6})',action)
         if match:

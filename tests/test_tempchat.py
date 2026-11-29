@@ -353,7 +353,7 @@ class TempChatTest(unittest.TestCase):
             database = Path(directory, 'rooms.sqlite3')
             schema = Path(__file__).resolve().parents[1].joinpath('schema.sql').read_text()
             legacy = (schema.replace(", lang TEXT NOT NULL DEFAULT ''", '')
-                      .replace(', sender TEXT, attachments TEXT', '').replace(', close_at INTEGER', ''))
+                      .replace(', sender TEXT, attachments TEXT', '').replace(', close_at INTEGER, history_id TEXT', ''))
             now = int(time.time())
             with closing(sqlite3.connect(database)) as db, db:
                 db.executescript(legacy)
@@ -362,10 +362,12 @@ class TempChatTest(unittest.TestCase):
             app = App(directory, PASSWORD, ORIGIN, sweep=False)
             client = Client(app)
             base = '/api/room/000001/'
-            self.call(client, 200, 'POST', base + 'join', {'nick': 'Ola'})
+            joined = self.call(client, 200, 'POST', base + 'join', {'nick': 'Ola'})
+            self.assertRegex(joined['history_id'], r'^[0-9a-f]{32}$')
             old = self.call(client, 200, 'GET', base + 'messages')[0]
             self.assertEqual((old['id'], old['num'], old['body'], old['mine']), (1, 1, 'hello', 0))
             client.app = App(directory, PASSWORD, ORIGIN, sweep=False)
+            self.assertEqual(self.call(client, 200, 'GET', base + 'state')['room']['history_id'], joined['history_id'])
             codes = self.call(client, 200, 'GET', base + 'catalog')['codes']
             self.assertEqual([(item['id'], item['num']) for item in codes], [(old['asset'], 1)])
 
@@ -638,6 +640,49 @@ class TempChatTest(unittest.TestCase):
             clock.return_value = now + 30
             self.call(self.ala, 200, 'POST', base + 'leave')
             self.assertEqual(self.call(self.admin, 200, 'GET', path)['expires'], now + 30 + 7200)
+
+    def test_recent_rooms_survive_leaving_without_extending_room_lifetime(self):
+        start = 1_800_000_000
+        lookup = '/api/recent-rooms'
+        with patch('server.time.time', return_value=start) as clock:
+            base = self.room(hours=1)
+            joined = self.call(self.ala, 200, 'POST', base + 'join', {'nick': 'Ala'})
+            history_id = joined['history_id']
+            self.assertEqual(self.call(self.ala, 200, 'GET', base + 'state')['room']['history_id'], history_id)
+            self.call(self.ala, 200, 'POST', base + 'leave')
+            self.call(self.ala, 401, 'GET', base + 'state')
+            path = '/api/admin/rooms/' + self.code
+            self.call(self.admin, 200, 'PATCH', path, {'title': 'Updated title'})
+            self.call(self.admin, 200, 'POST', '/api/admin/rooms', {'title': 'Unvisited room'})
+            query = {'history_ids': ['0' * 32, history_id]}
+            expected = {'rooms': [{'history_id': history_id, 'code': self.code, 'title': 'Updated title'}]}
+            self.assertEqual(self.call(self.ala, 200, 'POST', lookup, query), expected)
+            self.call(self.ola, 403, 'POST', lookup, query, origin='https://other.example.test')
+            for invalid in (self.code, [self.code], [history_id] * 26):
+                self.call(self.ola, 400, 'POST', lookup, {'history_ids': invalid})
+            clock.return_value = start + 3599
+            self.assertEqual(self.call(self.ala, 200, 'POST', lookup, query), expected)
+            clock.return_value = start + 3600
+            self.assertEqual(self.call(self.ala, 200, 'POST', lookup, query), {'rooms': []})
+
+    def test_recent_rooms_exclude_scheduled_and_manually_closed_rooms_and_reused_codes(self):
+        start = 1_800_000_000
+        lookup = '/api/recent-rooms'
+        with patch('server.time.time', return_value=start) as clock:
+            base = self.room()
+            manual = self.call(self.ala, 200, 'GET', base + 'state')['room']['history_id']
+            scheduled = self.call(self.admin, 200, 'POST', '/api/admin/rooms',
+                                  {'title': 'Scheduled', 'close_at': start + 30})['code']
+            fixed = self.call(self.ala, 200, 'POST', f'/api/room/{scheduled}/join', {'nick': 'Ala'})['history_id']
+            query = {'history_ids': [manual, fixed]}
+            self.assertEqual(len(self.call(self.ala, 200, 'POST', lookup, query)['rooms']), 2)
+            self.call(self.admin, 200, 'DELETE', '/api/admin/rooms/' + self.code)
+            with patch('server.secrets.randbelow', return_value=int(self.code)):
+                replacement = self.call(self.admin, 200, 'POST', '/api/admin/rooms', {'title': 'Replacement'})
+            self.assertEqual(replacement['code'], self.code)
+            self.assertEqual([row['code'] for row in self.call(self.ala, 200, 'POST', lookup, query)['rooms']], [scheduled])
+            clock.return_value = start + 30
+            self.assertEqual(self.call(self.ala, 200, 'POST', lookup, query), {'rooms': []})
 
     def test_chat_search_finds_old_unicode_messages_and_shared_files(self):
         base = self.room()

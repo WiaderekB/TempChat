@@ -1,5 +1,5 @@
 import { $, element, button, link, request, run, formAction, notify, showError, present, choose,
-  copyText, dateTime, codeBlock, selectLanguage, snippetPicker, iconControl, formatBytes } from './ui.js';
+  copyText, dateTime, codeBlock, selectLanguage, snippetPicker, iconControl, formatBytes, glyph } from './ui.js';
 import { resources, uploadPickers, assetCover, attachmentSize, limitAttachments, shareAttachments, readDrop } from './files.js';
 import { markdownHtml } from './markdown.mjs';
 
@@ -13,6 +13,99 @@ const digits = (value) => value.replace(/[^0-9]/g, '').slice(0, 6);
 const formatCode = (value) => value.length > 3 ? value.slice(0, 3) + ' - ' + value.slice(3) : value;
 const shortTime = new Intl.DateTimeFormat('en-GB', { timeStyle: 'short' });
 const shortDay = new Intl.DateTimeFormat('en-GB', { dateStyle: 'long' });
+const roomHistoryKey = 'tempchat.recent-rooms';
+const roomHistoryLimit = 25;
+const validHistoryId = (id) => typeof id === 'string' && /^[0-9a-f]{32}$/.test(id);
+
+function roomHistory() {
+  try {
+    const ids = JSON.parse(localStorage.getItem(roomHistoryKey));
+    return Array.isArray(ids) ? [...new Set(ids.filter(validHistoryId))].slice(0, roomHistoryLimit) : [];
+  } catch {
+    return [];
+  }
+}
+
+function saveRoomHistory(ids) {
+  try {
+    localStorage.setItem(roomHistoryKey, JSON.stringify(ids));
+  } catch {
+    // Local storage can be unavailable in the browser.
+  }
+}
+
+function rememberRoom(id) {
+  if (validHistoryId(id)) {
+    const ids = roomHistory();
+    if (ids[0] !== id) saveRoomHistory([id, ...ids.filter((saved) => saved !== id)].slice(0, roomHistoryLimit));
+  }
+}
+
+function showRecentRooms() {
+  const section = $('recent-rooms');
+  const list = $('recent-room-list');
+  const error = $('recent-room-error');
+  let rendered = [];
+  let renderKey = '';
+  let generation = 0;
+
+  function render(rooms, failed = false) {
+    const key = JSON.stringify([rooms, failed]);
+    if (key === renderKey) return;
+    renderKey = key;
+    rendered = rooms;
+    section.hidden = !rooms.length && !failed;
+    $('landing-intro').hidden = !section.hidden;
+    error.hidden = !failed;
+    list.replaceChildren(...rooms.map(({ history_id, code, title }, index) => {
+      const row = element('li', '', 'recent-room');
+      const open = link('', roomLink(code), 'recent-room-link');
+      open.append(element('strong', title), element('span', formatCode(code), 'recent-room-code mono'), glyph('right'));
+      const forget = iconControl(button('', () => {
+        saveRoomHistory(roomHistory().filter((id) => id !== history_id));
+        render(rendered.filter((room) => room.history_id !== history_id));
+        const next = list.children[Math.min(index, list.children.length - 1)]?.querySelector('a');
+        (next ?? $('join-code')).focus();
+        void refresh();
+      }, 'quiet'), 'close', 'Forget ' + title);
+      row.append(open, forget);
+      return row;
+    }));
+  }
+
+  async function refresh() {
+    const ticket = ++generation;
+    const ids = roomHistory();
+    if (!ids.length) {
+      render([]);
+      return;
+    }
+    try {
+      const { rooms } = await request('/api/recent-rooms', { method: 'POST', data: { history_ids: ids } });
+      if (ticket !== generation) return;
+      const checked = new Set(ids);
+      const open = new Map(rooms.map((room) => [room.history_id, room]));
+      const current = roomHistory();
+      const remaining = current.filter((id) => !checked.has(id) || open.has(id));
+      if (remaining.length !== current.length) saveRoomHistory(remaining);
+      render(remaining.filter((id) => open.has(id)).map((id) => open.get(id)));
+    } catch {
+      if (ticket === generation) render([], true);
+    }
+  }
+
+  window.addEventListener('storage', (event) => {
+    if (event.key === null || event.key === roomHistoryKey) void refresh();
+  });
+  window.addEventListener('pageshow', (event) => {
+    if (event.persisted) void refresh();
+  });
+  window.addEventListener('online', refresh);
+  const refreshVisible = () => { if (!document.hidden) void refresh(); };
+  document.addEventListener('visibilitychange', refreshVisible);
+  setInterval(refreshVisible, 30_000);
+  void refresh();
+}
 
 function localDateValue(epoch) {
   const date = new Date(epoch * 1000);
@@ -124,12 +217,14 @@ $('join-code').addEventListener('input', (event) => {
 formAction($('join-form'), async () => {
   showError($('join-error'));
   const code = digits($('join-code').value);
-  await request(roomAPI(code) + 'join', { method: 'POST', data: { nick: $('join-nick').value } });
+  const result = await request(roomAPI(code) + 'join', { method: 'POST', data: { nick: $('join-nick').value } });
+  rememberRoom(result.history_id);
   if (location.pathname === roomLink(code)) location.reload();
   else location.assign(roomLink(code) + location.hash);
 }, (message) => showError($('join-error'), message));
 
 function activateRoom(code, initial) {
+  rememberRoom(initial.room.history_id);
   view('room-view');
   const base = roomAPI(code);
   const scroller = $('messages-scroll');
@@ -939,6 +1034,7 @@ async function start() {
   const room = /^\/r\/([0-9]{6})$/.exec(location.pathname);
   if (!room) {
     showJoin();
+    showRecentRooms();
     return;
   }
   const code = room[1];

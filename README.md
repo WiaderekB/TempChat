@@ -2,6 +2,7 @@
 
 Tymczasowe pokoje do rozmów i przenoszenia projektów między komputerami. Administrator tworzy pokój, a uczestnicy dołączają nickiem i kodem w formacie `123 - 456` lub linkiem.
 
+- Strona główna pokazuje w sekcji **Recent rooms** nadal otwarte pokoje z maksymalnie 25 ostatnio odwiedzonych w tej przeglądarce. Można wrócić do pokoju jednym kliknięciem lub usunąć jego wpis z listy.
 - Czat z wyróżnieniem własnych wiadomości, rozwijanym podglądem długiego tekstu i wyszukiwaniem całej historii pokoju. Użyj spinacza lub upuść pliki i foldery w czacie, aby dołączyć do 12 załączników do szkicu wiadomości. Wspólny limit danych to 64 MiB.
 - Osobna galeria z nazwanymi fragmentami kodu, plikami i całymi folderami. Wyszukiwanie w galerii obejmuje nazwy zasobów i ścieżki w ich najnowszych wersjach. Przeglądarka zasobów ma też wyszukiwanie w wybranym folderze, podgląd tabel CSV i TSV oraz pobieranie pojedynczych plików i folderów jako ZIP.
 - Historia wersji i porównanie tekstu w dwóch kolumnach lub w jednym widoku. Przywrócenie zapisuje kolejną wersję.

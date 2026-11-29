@@ -18,7 +18,7 @@
   </header>
 
   <main class="landing" id="join-view" hidden>
-    <section class="intro" aria-labelledby="intro-title">
+    <section class="intro" id="landing-intro" aria-labelledby="intro-title">
       <p class="eyebrow"><span class="status-dot"></span> Temporary rooms</p>
       <h1 id="intro-title">Chat, code, and files<br> in one <em>room.</em></h1>
       <p>Move a project between computers or share it with your group. Join from any browser with a six-digit code.</p>
@@ -27,6 +27,11 @@
         <li><span aria-hidden="true">▱</span> Whole folders</li>
         <li><span aria-hidden="true">↺</span> File versions</li>
       </ul>
+    </section>
+    <section class="recent-rooms" id="recent-rooms" aria-labelledby="recent-rooms-title" hidden>
+      <h1 id="recent-rooms-title">Recent rooms</h1>
+      <p id="recent-room-error" class="muted" role="status" hidden>Couldn’t check recent rooms. Retrying shortly.</p>
+      <ul id="recent-room-list" aria-label="Previously joined rooms"></ul>
     </section>
     <section class="panel join-card" aria-labelledby="join-title">
       <div class="panel-icon" aria-hidden="true">›_</div>
