@@ -1,88 +1,116 @@
 # TempChat
 
-Tymczasowe pokoje do rozmów i przenoszenia projektów między komputerami. Administrator tworzy pokój, a uczestnicy dołączają nickiem i kodem w formacie `123 - 456` lub linkiem.
+**Temporary rooms for chat, code, and versioned files.**
 
-- Strona główna pokazuje w sekcji **Recent rooms** nadal otwarte pokoje z maksymalnie 25 ostatnio odwiedzonych w tej przeglądarce. Można wrócić do pokoju jednym kliknięciem lub usunąć jego wpis z listy.
-- Czat z wyróżnieniem własnych wiadomości, rozwijanym podglądem długiego tekstu i wyszukiwaniem całej historii pokoju. Użyj spinacza lub upuść pliki i foldery w czacie, aby dołączyć do 12 załączników do szkicu wiadomości. Wspólny limit danych to 64 MiB.
-- Przy wysyłaniu załącznika o zajętej nazwie można dodać **New version** zasobu tego samego typu lub wybrać **Save as copy**. Osoba wysyłająca i administrator mogą ukryć konkretną wersję pliku lub folderu dla całego pokoju i przywrócić ją przez **Assets → Hidden uploads**. Wiadomość i pozostałe wersje pozostają dostępne.
-- Osobna galeria z nazwanymi fragmentami kodu, plikami i całymi folderami. Wyszukiwanie w galerii obejmuje nazwy zasobów i ścieżki w ich najnowszych wersjach. Przeglądarka zasobów ma też wyszukiwanie w wybranym folderze, podgląd tabel CSV i TSV oraz pobieranie pojedynczych plików i folderów jako ZIP.
-- Historia wersji i porównanie tekstu w dwóch kolumnach lub w jednym widoku. Przywrócenie zapisuje kolejną wersję.
-- Edytor kodu z zawijaniem długich linii, numeracją, kolorowaniem składni i ligaturami Fira Code. **Edit** działa dla fragmentów kodu i plików tekstowych UTF-8 do 256 KiB, zarówno osobnych, jak i wewnątrz folderów. Zapis aktualnej wersji tworzy kolejną wersję zasobu. Przy równoległym zapisie edytor informuje o konflikcie i pozwala przejść do aktualnej wersji.
-- Panel administratora pod `/admin` pozwala utworzyć pokój, ustawić automatyczne zamknięcie i ręcznie zamknąć pokój z natychmiastowym usunięciem danych. Ustawienia automatycznego zamknięcia są również w zakładce **Manage** pokoju.
+TempChat is a self-hosted workspace for short-lived collaboration. A host creates a room and shares an invite link or a six-digit code. Participants join with a nickname, then chat, share whole project folders, and compare revisions in the browser.
 
-Domyślnie pokój wygasa po 24 godzinach bez uczestników. Retencję można ustawić od 1 do 8760 godzin albo wybrać konkretną datę i godzinę zamknięcia. Termin wprowadza się w strefie czasowej przeglądarki i obowiązuje również wtedy, gdy ktoś nadal jest w pokoju. Zamknięcie lub wygaśnięcie usuwa z bazy wiadomości, fragmenty kodu, pliki, wersje i sesje uczestników. Pobrane kopie pozostają na urządzeniach uczestników. Pełne puste katalogi można przesłać przez przeciągnięcie folderu lub systemowy wybór katalogu w przeglądarkach obsługujących File System Access API. Zastępczy selektor folderu opiera się na liście plików, więc pomija puste katalogi.
+[Open TempChat](https://tempchat.wiaderek.xyz/) · [Run locally](#run-locally) · [Self-host](#self-host) · [Report an issue](https://github.com/WiaderekB/TempChat/issues)
 
-Limit jednej przesyłki wynosi 64 MiB danych i 10 000 elementów. Lista ścieżek może zajmować dodatkowe 4 MiB. Limit unikatowej zawartości plikowej wynosi 512 MiB na pokój. Dane są zapisywane w lokalnym SQLite na nazwanym wolumenie Dockera.
+![A TempChat room showing a shared project folder, a CSV file, and a syntax-highlighted Python snippet](docs/tempchat-preview.jpg)
 
-**Esc** zamyka podgląd i wraca do czatu lub galerii, zależnie od tego, skąd otwarto zasób. **/** otwiera wyszukiwanie na aktualnym ekranie. **Ctrl/⌘+S** zapisuje edycję, a **Ctrl/⌘+Enter** wysyła wiadomość. Strzałki **←** i **→** przewijają strony po ustawieniu fokusu na podglądzie PDF lub zmieniają szerokość drzewa, gdy fokus jest na separatorze.
+The hosted app requires a room invite. Run your own instance to create and manage rooms.
 
-## Portainer na Docker Standalone
+## Features
 
-1. W Portainerze przejdź do **Stacks → Add stack → Web editor**. Nazwij stack `rooms`.
-2. Wklej zawartość [`portainer.yaml`](portainer.yaml). Docker pobierze źródła z gałęzi `main` publicznego repozytorium.
-3. Dodaj w **Environment variables** zmienną `ADMIN_PASSWORD` z własnym hasłem administratora o długości od 12 do 1024 znaków. Wygeneruj je np. poleceniem `openssl rand -hex 24`.
-4. Wybierz **Deploy the stack**. Docker zbuduje obraz ze źródeł i udostępni aplikację na porcie `3087` hosta.
+| | What you can do |
+| --- | --- |
+| **Chat** | Write Markdown, search the full room history, and drag files or folders into a message with an optional caption. Reopen active rooms from **Recent rooms** in the same browser. |
+| **Files and folders** | Search paths, browse a resizable file tree, download individual files or a folder as ZIP, and preview PDFs, Markdown, CSV, and TSV. |
+| **Versions** | Upload a new version or a separate copy when a name is already used. Edit code snippets and UTF-8 files in the browser, compare changes side by side or inline, and restore an earlier revision as a new version. |
+| **Room controls** | Uploaders and administrators can hide a version and restore it from **Assets → Hidden uploads**. Administrators can close rooms immediately, after a period without participants, or at a scheduled date and time. |
+| **LaTeX** | Compile a `.tex` project or LaTeX snippet to PDF with pdfLaTeX or XeLaTeX when the compiler is enabled. |
 
-Domyślny adres aplikacji to `https://tempchat.wiaderek.xyz`. Przy innej domenie ustaw `APP_URL` w zmiennych stacka na dokładny adres publiczny z protokołem, np. `https://chat.example.org`. Przy zmianie adresu zapisz ustawienia i wdróż ponownie istniejący stack.
+## Run locally
 
-W trybie **Git repository** wskaż `https://github.com/WiaderekB/TempChat.git`, gałąź `refs/heads/main` i plik `compose.yaml`. Publiczne repozytorium jest dostępne bez logowania.
-
-Jeśli Portainer zarządza zdalnym Dockerem i odrzuca krok budowania, wykonaj poniższe polecenia przy pierwszym uruchomieniu w klonie repozytorium na hoście Dockera.
+Requires Python 3.12 or later. The development server uses the Python standard library and binds to localhost.
 
 ```sh
-printf 'ADMIN_PASSWORD=%s\n' "$(openssl rand -hex 24)" > .env
-chmod 600 .env
+git clone https://github.com/WiaderekB/TempChat.git
+cd TempChat
+export ADMIN_PASSWORD="$(openssl rand -hex 24)"
+printf 'Local admin password: %s\n' "$ADMIN_PASSWORD"
+python3 server.py
+```
+
+Open [the local admin panel](http://localhost:3087/admin), sign in with the generated password, and create a room. Share the invite link or use the code on [the local join page](http://localhost:3087/). Use the Docker stack below to enable LaTeX compilation.
+
+## Self-host
+
+### Docker Compose
+
+From the repository root, set the public URL to the exact origin visitors use, including the scheme and any non-default port. For a local Docker install, use the following values.
+
+```sh
+export APP_URL=http://localhost:3087
+export ADMIN_PASSWORD="$(openssl rand -hex 24)"
+printf 'Admin password: %s\n' "$ADMIN_PASSWORD"
 docker compose -p rooms up -d --build
 ```
 
-Przy aktualizacji przez Git pobierz zmiany i ponownie zbuduj obrazy. Zachowaj wolumen `rooms_data`, aby przenieść istniejące pokoje do nowego kontenera. W edytorze Portainera zastąp zawartość stacka aktualnym `portainer.yaml`, aby dodać usługę `tex`.
+For an ongoing deployment, keep `APP_URL` and your chosen `ADMIN_PASSWORD` in a private Compose environment file or in your deployment settings. Compose starts the app on port `3087` and a separate LaTeX worker. Keep the `rooms_data` volume and the same Compose project name when rebuilding to preserve active rooms.
 
-## LaTeX
+### Portainer
 
-Otwórz główny plik `.tex` projektu albo kompletny fragment LaTeX w galerii zasobów. Wybierz **pdfLaTeX** lub **XeLaTeX** i kliknij **Render PDF**. Możesz wyświetlić wynik, otworzyć go w osobnej karcie albo pobrać. Kompilacja używa plików z otwartej wersji folderu. Pliki dołączane przez dokument mogą znajdować się obok niego lub w katalogu głównym projektu.
+On a Docker Standalone environment, open **Stacks → Add stack → Web editor** and paste [`portainer.yaml`](portainer.yaml). The stack builds both images from the public `main` branch. Set `APP_URL` and `ADMIN_PASSWORD` under **Environment variables**, then deploy.
 
-Obraz TeX Live zawiera m.in. AMS, `graphicx`, TikZ, pakiety naukowe, polskie wzorce dzielenia wyrazów i BibTeX. Własne pliki `.sty`, `.cls`, `.bib` oraz grafiki dodaj do folderu. Dostępne są pakiety z obrazu i z folderu. Usługa kompiluje bez dostępu do sieci, poleceń powłoki i wolumenu pokoi. Limit to 35 sekund na kompilację i 16 MiB na PDF. Bibliografie uruchamiane przez Biber oraz pakiety wymagające uruchamiania poleceń powłoki są poza obsługiwanym zestawem.
+You can also select **Git repository** and use `https://github.com/WiaderekB/TempChat.git`, `refs/heads/main`, and [`compose.yaml`](compose.yaml). If your Portainer environment cannot build images, run Docker Compose from a clone on the Docker host. [Portainer stack documentation](https://docs.portainer.io/user/docker/stacks/add)
 
-Przesłane pliki PDF można przeglądać bezpośrednio w galerii, przełączać strony i zmieniać powiększenie od 25% do 250%. Kliknięcie procentu przywraca dopasowanie do szerokości. Gdy w tym samym katalogu i wersji folderu znajdują się pliki o tej samej nazwie z rozszerzeniami `.tex` i `.pdf`, przycisk **View PDF** otwiera przesłany dokument. Kompilacja źródła przez **Render PDF** wymaga usługi `tex` ze stacka Dockera.
+### Reverse proxy
 
-## Nginx Proxy Manager
-
-Dodaj **Proxy Host** z następującymi ustawieniami:
-
-| Pole | Wartość |
-| --- | --- |
-| Domain Names | `tempchat.wiaderek.xyz` |
-| Scheme | `http` |
-| Forward Hostname / IP | Adres LAN hosta Dockera |
-| Forward Port | `3087` |
-| Websockets Support | Wyłączone. TempChat odświeża rozmowę przez HTTP. |
-| SSL | Certyfikat dla `tempchat.wiaderek.xyz` i włączone **Force SSL** |
-
-W zakładce **Advanced** dodaj dyrektywę umożliwiającą przesłanie 64 MiB danych z listą ścieżek.
+For Nginx Proxy Manager, create a **Proxy Host** for your domain. Forward HTTP to port `3087` on the Docker host, configure a certificate, and enable **Force SSL**. TempChat polls over HTTP, so WebSocket forwarding is optional. Set the following directive under **Advanced** to allow the maximum upload and its metadata.
 
 ```nginx
 client_max_body_size 69m;
 ```
 
-Rekord DNS `tempchat` skieruj na adres używany przez Nginx Proxy Manager. Publiczny ruch kieruj do NPM na porty 80 i 443. Portu 3087 używa NPM do połączenia z hostem Dockera. Jeśli chcesz liczyć limity prób osobno dla adresów klientów, ustaw opcjonalne `TRUSTED_PROXY` na adres lub CIDR zaufanego NPM widziany przez kontener. Proxy musi ustawiać `X-Real-IP` na adres klienta.
+Point DNS at the proxy and use the HTTPS origin as `APP_URL`. To apply request limits per client, set `TRUSTED_PROXY` to the proxy IP or CIDR as seen by the app container and have the proxy set `X-Real-IP`. Check `/api/health` after deployment, then open `/admin` to create a room.
 
-Po wdrożeniu sprawdź `https://tempchat.wiaderek.xyz/api/health`, a następnie zaloguj się na `https://tempchat.wiaderek.xyz/admin` i utwórz pierwszy pokój.
+| Environment variable | Purpose |
+| --- | --- |
+| `ADMIN_PASSWORD` | Required admin password, 12–1,024 characters. |
+| `APP_URL` | Origin used for browser requests. The Python server defaults to `http://localhost:3087`, and the Docker stacks default to `https://tempchat.wiaderek.xyz`. |
+| `DATA_DIR` | SQLite data directory. The Python server uses `./data`. With Docker, `/data` is backed by the `rooms_data` volume. |
+| `TEX_SOCKET` | Socket for the optional LaTeX compiler. Both Docker stacks configure it automatically. |
+| `TRUSTED_PROXY` | Optional IP or CIDR of a reverse proxy trusted to report the client IP. |
 
-[Dokumentacja stacków w Portainerze](https://docs.portainer.io/user/docker/stacks/add)
+## Room lifecycle and limits
 
-## Uruchomienie lokalne i testy
+Rooms expire after 24 hours without participants by default. An administrator can set a retention period from 1 to 8,760 hours or schedule a fixed closing time in their browser’s time zone. At a fixed deadline, the room closes even with participants online. Room cleanup deletes messages, files, versions, and sessions. Downloaded copies remain on participants’ devices.
 
-Wymagany Python 3.12 lub nowszy.
+| Limit | Amount |
+| --- | --- |
+| Upload | 64 MiB of content and up to 10,000 entries, plus up to 4 MiB of path metadata |
+| Chat attachments | Up to 12 files or folders per message, sharing the upload limit |
+| Room file storage | 512 MiB of unique file content |
+| In-browser text editing | UTF-8 files up to 256 KiB |
 
-```sh
-ADMIN_PASSWORD="$(openssl rand -hex 24)"
-printf 'Hasło do lokalnego panelu: %s\n' "$ADMIN_PASSWORD"
-export ADMIN_PASSWORD
-python3 server.py
-```
+Folder imports preserve empty directories when the browser exposes them through drag and drop or its directory picker.
 
-Aplikacja lokalna działa pod `http://localhost:3087`. Testy używają tymczasowej bazy:
+## LaTeX and PDFs
+
+Open the main `.tex` file or a complete LaTeX snippet in **Assets**, choose an engine, and select **Render PDF**. The compiler uses the selected folder version, including its images, bibliography, and local `.sty` or `.cls` files. The TeX Live image includes common packages such as AMS, TikZ, and `graphicx`.
+
+In the Docker stack, the worker runs without network access, shell escape, or access to the rooms volume. Compilation is limited to 35 seconds and a 16 MiB PDF. The worker supports BibTeX for bibliographies.
+
+Uploaded PDFs open in the browser with page controls and 25–250% zoom. Select **View PDF** on a `.tex` file when a PDF with the same base name is present in the same directory and version.
+
+## Keyboard shortcuts
+
+| Shortcut | Action |
+| --- | --- |
+| `/` | Search chat, the asset gallery, or the current file tree. |
+| `Esc` | Close an asset preview and return to chat or the gallery. |
+| `Ctrl/⌘ + Enter` | Send the current message. |
+| `Ctrl/⌘ + S` | Save the current file edit. |
+| `←` / `→` | Change pages when the PDF viewer has focus, or resize the file tree when its divider has focus. |
+
+## Development
+
+The backend uses Python and SQLite. The frontend is plain HTML, CSS, and JavaScript with vendored Markdown and PDF rendering libraries. [`server.py`](server.py) handles the HTTP API, [`assets.py`](assets.py) manages file snapshots, and [`tex_worker.py`](tex_worker.py) runs the separate LaTeX compiler.
 
 ```sh
 python3 -m unittest discover -s tests -v
+node --test tests/test_markdown.mjs
 ```
+
+The Python tests use temporary databases. Node.js is required for the Markdown tests.
