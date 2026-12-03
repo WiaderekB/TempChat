@@ -239,6 +239,8 @@ function activateRoom(code, initial) {
   const searchButton = $('chat-search');
   const attachMenu = $('attach-menu');
   const attachToggle = $('attach-toggle');
+  const galleryAdd = $('gallery-add');
+  const galleryAddToggle = $('gallery-add-toggle');
   const pending = $('pending-attachments');
   const codeModeControl = $('code-mode');
   const snippetName = $('snippet-title');
@@ -380,9 +382,6 @@ function activateRoom(code, initial) {
     const card = button('', () => openChatAsset(item.asset, item.num), 'chat-attachment');
     card.append(assetCover(item.kind, item.name), attachmentLabel(item));
     slot.replaceChildren(card);
-    if (slot.dataset.context === 'true') return;
-    const style = slot.dataset.mine === 'true' ? 'quiet' : 'quiet room-admin-only';
-    slot.append(iconControl(button('', () => hideUpload(item), style), 'eyeOff', 'Hide ' + item.name + ' · v' + item.num));
   }
 
   function message(data, context = false) {
@@ -413,8 +412,6 @@ function activateRoom(code, initial) {
       for (const item of data.attachments ?? [{ ...data, kind: data.asset_kind }]) {
         const slot = element('div', '', 'chat-attachment-row');
         slot.dataset.upload = item.asset + ':' + item.num;
-        slot.dataset.context = String(context);
-        slot.dataset.mine = String(Boolean(data.mine));
         renderAttachment(slot, item);
         cards.append(slot);
       }
@@ -609,6 +606,7 @@ function activateRoom(code, initial) {
     chat.hidden = !showChat;
     searchButton.hidden = !showChat;
     gallery.hidden = activeLink !== 'gallery-link' || showAsset;
+    if (gallery.hidden) galleryAdd.open = false;
     assetScreen.hidden = !showAsset;
     $('asset-toolbar').hidden = !showAsset;
     management.hidden = activeLink !== 'manage-link';
@@ -805,6 +803,12 @@ function activateRoom(code, initial) {
   });
   iconControl($('attach-files'), 'file', 'Files', true);
   iconControl($('attach-folder'), 'folder', 'Folder', true);
+  $('asset-search-field').prepend(glyph('search'));
+  iconControl($('hidden-uploads'), 'eyeOff', 'Hidden uploads');
+  iconControl(galleryAddToggle, 'plus', 'Add', true);
+  iconControl($('pick-file'), 'file', 'Upload files', true);
+  iconControl($('pick-folder'), 'folder', 'Upload folder', true);
+  iconControl($('add-code'), 'code', 'Add code', true);
   codeModeControl.addEventListener('click', () => setMode(mode === 'code' ? 'text' : 'code'));
   const uploads = uploadPickers($('chat-file-input'), $('chat-folder-input'), acceptAttachments);
   async function acceptAttachments(read) {
@@ -850,16 +854,26 @@ function activateRoom(code, initial) {
       open();
     });
   }
+  galleryAdd.addEventListener('click', (event) => {
+    const action = event.target.closest('button');
+    if (!action || action.disabled) return;
+    galleryAdd.open = false;
+    galleryAddToggle.focus();
+  }, { capture: true });
+  const menus = [[attachMenu, attachToggle], [galleryAdd, galleryAddToggle]];
   document.addEventListener('pointerdown', (event) => {
-    if (attachMenu.open && !attachMenu.contains(event.target)) attachMenu.open = false;
-  });
-  attachMenu.addEventListener('keydown', (event) => {
-    if (event.key === 'Escape' && attachMenu.open) {
-      event.stopPropagation();
-      attachMenu.open = false;
-      attachToggle.focus();
+    for (const [menu] of menus) {
+      if (menu.open && !menu.contains(event.target)) menu.open = false;
     }
   });
+  for (const [menu, toggle] of menus) {
+    menu.addEventListener('keydown', (event) => {
+      if (event.key !== 'Escape' || !menu.open) return;
+      event.stopPropagation();
+      menu.open = false;
+      toggle.focus();
+    });
+  }
 
   function updateDraft() {
     input.required = !attachments.length;

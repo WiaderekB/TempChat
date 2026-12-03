@@ -165,18 +165,25 @@
     <section id="gallery-screen" class="gallery" aria-labelledby="gallery-title" hidden>
       <h2 id="gallery-title" class="sr-only">Asset gallery</h2>
       <div class="gallery-toolbar">
-        <label for="asset-search" class="sr-only">Search room assets</label>
-        <input id="asset-search" class="asset-search" type="search" maxlength="1024" placeholder="Search files and paths…" aria-keyshortcuts="/">
-        <div class="segmented" aria-label="Filter assets">
+        <div class="asset-search-field" id="asset-search-field">
+          <label for="asset-search" class="sr-only">Search room assets</label>
+          <input id="asset-search" class="asset-search" type="search" maxlength="1024" placeholder="Search assets…" aria-keyshortcuts="/">
+        </div>
+        <div class="segmented" role="group" aria-label="Filter assets">
           <button type="button" id="all-tab" aria-pressed="true">All</button>
-          <button type="button" id="files-tab" aria-pressed="false">Files &amp; folders</button>
+          <button type="button" id="files-tab" aria-label="Files and folders" aria-pressed="false">Files</button>
           <button type="button" id="snippets-tab" aria-pressed="false">Code</button>
         </div>
-        <div class="small-actions">
-          <button type="button" id="pick-file">Upload files</button>
-          <button type="button" id="pick-folder">Upload folder</button>
-          <button type="button" id="add-code" class="primary">Add code</button>
+        <div class="gallery-actions">
           <button type="button" id="hidden-uploads" class="quiet" aria-haspopup="dialog">Hidden uploads</button>
+          <details class="gallery-add" id="gallery-add">
+            <summary class="button primary" id="gallery-add-toggle">Add</summary>
+            <div class="gallery-add-options">
+              <button type="button" id="pick-file" class="quiet">Upload files</button>
+              <button type="button" id="pick-folder" class="quiet">Upload folder</button>
+              <button type="button" id="add-code" class="quiet">Add code</button>
+            </div>
+          </details>
         </div>
         <input type="file" id="file-input" multiple hidden>
         <input type="file" id="folder-input" webkitdirectory multiple hidden>
