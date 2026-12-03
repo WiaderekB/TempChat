@@ -357,7 +357,7 @@ def catalog(db, room):
     )]
 
 
-def search_paths(db, room, query, category, offset):
+def search_paths(db, room, query, category, offset, page_size=SEARCH_PAGE):
     query = unicodedata.normalize('NFC', query).casefold()
     items = [item for item in catalog(db, room)
              if category == 'all' or (item['kind'] == 'code') == (category == 'codes')]
@@ -376,8 +376,8 @@ def search_paths(db, room, query, category, offset):
                 if query in relative or (prefix and query in prefix + relative):
                     yield {**item, 'path': path, 'entry_kind': 'folder' if digest is None else 'file'}
 
-    results = list(islice(matches(), offset, offset + SEARCH_PAGE + 1))
-    return {'items': results[:SEARCH_PAGE], 'next': offset + SEARCH_PAGE if len(results) > SEARCH_PAGE else None}
+    results = list(islice(matches(), offset, offset + page_size + 1))
+    return {'items': results[:page_size], 'next': offset + page_size if len(results) > page_size else None}
 
 
 def has_pdf_header(data):

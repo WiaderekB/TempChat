@@ -94,10 +94,10 @@
         </div>
       </div>
       <div class="room-actions">
-        <button class="quiet" type="button" id="chat-search" aria-haspopup="dialog" aria-keyshortcuts="/" hidden>Search chat</button>
+        <button class="quiet" type="button" id="room-search" aria-haspopup="dialog" aria-keyshortcuts="Meta+K Control+K">Search room</button>
         <button class="quiet" type="button" id="show-people" aria-haspopup="dialog" title="Participants"><span class="people-icon" aria-hidden="true"></span><span id="people-count">0</span></button>
-        <button class="quiet" type="button" id="share-room">Copy link</button>
-        <button class="quiet" type="button" id="leave-room">Leave</button>
+        <button class="quiet room-compact-action" type="button" id="share-room" aria-label="Copy link" title="Copy link"><span>Copy link</span></button>
+        <button class="quiet room-compact-action" type="button" id="leave-room" aria-label="Leave" title="Leave"><span>Leave</span></button>
       </div>
     </header>
 
@@ -156,7 +156,7 @@
             </div>
             <label class="sr-only" for="message-text">Message</label>
             <textarea id="message-text" maxlength="64000" placeholder="Write a message…" rows="1" required></textarea>
-            <button type="submit" class="primary" title="Send (Ctrl or Command + Enter)" aria-keyshortcuts="Control+Enter Meta+Enter">Send</button>
+            <button type="submit" class="primary" title="Send (⌘Enter / Ctrl+Enter)" aria-keyshortcuts="Control+Enter Meta+Enter">Send</button>
           </form>
         </div>
       </div>
@@ -165,10 +165,6 @@
     <section id="gallery-screen" class="gallery" aria-labelledby="gallery-title" hidden>
       <h2 id="gallery-title" class="sr-only">Asset gallery</h2>
       <div class="gallery-toolbar">
-        <div class="asset-search-field" id="asset-search-field">
-          <label for="asset-search" class="sr-only">Search room assets</label>
-          <input id="asset-search" class="asset-search" type="search" maxlength="1024" placeholder="Search assets…" aria-keyshortcuts="/">
-        </div>
         <div class="segmented" role="group" aria-label="Filter assets">
           <button type="button" id="all-tab" aria-pressed="true">All</button>
           <button type="button" id="files-tab" aria-label="Files and folders" aria-pressed="false">Files</button>
@@ -200,7 +196,7 @@
           <div class="asset-sidebar-head">
             <h3 id="asset-tree-title">Files</h3>
             <label class="sr-only" for="asset-find">Find a file or folder</label>
-            <input id="asset-find" type="search" placeholder="Find a file or folder…" aria-keyshortcuts="/">
+            <input id="asset-find" type="search" placeholder="Filter this folder…">
           </div>
           <div class="asset-tree" id="asset-tree"></div>
           <div id="asset-sidebar-resize" role="separator" tabindex="0" aria-label="Resize file sidebar"

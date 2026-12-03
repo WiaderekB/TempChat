@@ -31,6 +31,7 @@ CHAT_SEARCH_PAGE = 25
 ROOM_HISTORY_LIMIT = 25
 STATIC = {'/': 'index.html', '/admin': 'index.html', '/app.js': 'app.js',
           '/files.js': 'files.js', '/ui.js': 'ui.js', '/style.css': 'style.css',
+          '/room-search.js': 'room-search.js',
           '/asset-view.js': 'asset-view.js', '/pdf-preview.js': 'pdf-preview.js',
           '/markdown.mjs': 'markdown.mjs', '/vendor/markdown-it.mjs': 'vendor/markdown-it.mjs',
           '/vendor/pdfjs/pdf.min.mjs': 'vendor/pdfjs/pdf.min.mjs',
@@ -321,12 +322,15 @@ class App:
                 return assets.changed_uploads(db, room, message_id(req.arg('after', '0')))
             if action == 'hidden-uploads' or action.endswith('/visibility'):
                 return self.moderate_uploads(db, req, room, action, member['token'])
-            if action in ('search', 'message-search') and method == 'GET':
+            if action in ('search', 'message-search', 'room-search') and method == 'GET':
                 require(self.searches.acquire(blocking=False), 503, 'Other searches are running. Try again shortly.')
                 try:
                     if action == 'message-search':
                         return self.search_messages(db, req, room)
                     query = req.arg('q').strip()
+                    if action == 'room-search':
+                        return {'messages': self.search_messages(db, req, room, page_size=6),
+                                'assets': assets.search_paths(db, room, query, 'all', 0, page_size=6)}
                     category = req.arg('category', 'all')
                     offset = req.arg('offset', '0')
                     require(0 < len(query) <= 1024 and category in ('all', 'files', 'codes') and
@@ -416,9 +420,9 @@ class App:
         return items
 
     @staticmethod
-    def search_messages(db, req, room):
+    def search_messages(db, req, room, page_size=CHAT_SEARCH_PAGE):
         query = req.arg('q').strip()
-        require(0 < len(query) <= 160, 400, 'Enter between 1 and 160 characters to search.')
+        require(0 < len(query) <= 1024, 400, 'Enter between 1 and 1,024 characters to search.')
         term = fold_text(query)
         before = message_id(req.arg('before', str(LAST_MESSAGE)))
         hits = rows(db.execute(
@@ -429,8 +433,8 @@ class App:
             "EXISTS (SELECT 1 FROM json_each(m.attachments) item JOIN versions av "
             "ON av.asset=json_extract(item.value,'$.asset') AND av.num=json_extract(item.value,'$.num') AND av.hidden=0 "
             "WHERE instr(fold_text(json_extract(item.value,'$.name')),?)>0)) ORDER BY m.id DESC LIMIT ?",
-            (room, before, term, term, term, term, CHAT_SEARCH_PAGE + 1)))
-        page = hits[:CHAT_SEARCH_PAGE]
+            (room, before, term, term, term, term, page_size + 1)))
+        page = hits[:page_size]
         for hit in page:
             body = ' '.join(hit.pop('body').split())
             names = [item['name'] for item in App.chat_attachments(db, hit.pop('attachments')) if not item.get('hidden')]
@@ -441,7 +445,7 @@ class App:
             end = start + 180
             hit['excerpt'] = ('…' if start else '') + body[start:end] + ('…' if len(body) > end else '')
             hit['files'] = ' · '.join(names)[:220]
-        return {'items': page, 'next': page[-1]['id'] if len(hits) > CHAT_SEARCH_PAGE else None}
+        return {'items': page, 'next': page[-1]['id'] if len(hits) > page_size else None}
 
     def admin(self,db,req,now):
         action = req.path.removeprefix('/api/admin/')

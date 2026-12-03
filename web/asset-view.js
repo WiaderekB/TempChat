@@ -180,12 +180,6 @@ function codeEditor(text, language, fileLanguage = '') {
   field.addEventListener('selectionchange', cursor);
   field.addEventListener('click', cursor);
   field.addEventListener('keyup', cursor);
-  field.addEventListener('keydown', (event) => {
-    if (!event.isComposing && (event.metaKey || event.ctrlKey) && event.key === 'Enter') {
-      event.preventDefault();
-      field.form.requestSubmit();
-    }
-  });
   language?.addEventListener('change', paint);
   paint();
   return { summary, grid, field, position };
@@ -402,16 +396,9 @@ export function assetBrowser(base, afterWrite, uploadFiles, hideUpload) {
   });
   window.addEventListener('resize', () => syncSidebar());
 
-  function focusSearch() {
-    if (!active?.index) return false;
-    setTreeOpen(true);
-    search.focus();
-    return true;
-  }
-
-  function finishEditing() {
+  function finishEditing(proceed) {
     if (!cancelEdit) return false;
-    void cancelEdit();
+    void cancelEdit(proceed);
     return true;
   }
 
@@ -422,8 +409,8 @@ export function assetBrowser(base, afterWrite, uploadFiles, hideUpload) {
     return true;
   }
 
-  function open(id, version) {
-    location.hash = assetHash({ id, version });
+  function open(id, version, path = '') {
+    location.hash = assetHash({ id, version, path });
   }
 
   function navigate(hash) {
@@ -611,6 +598,12 @@ export function assetBrowser(base, afterWrite, uploadFiles, hideUpload) {
     go({ version, from: version - 1, mode: active.route.mode === 'edit' ? 'preview' : active.route.mode });
   });
   search.addEventListener('input', renderTree);
+  search.addEventListener('keydown', (event) => {
+    if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing || !search.value) return;
+    event.preventDefault();
+    search.value = '';
+    renderTree();
+  });
   toggleTree.addEventListener('click', () => setTreeOpen(!screen.classList.contains('tree-open')));
 
   function clearDropTarget() {
@@ -1037,21 +1030,23 @@ export function assetBrowser(base, afterWrite, uploadFiles, hideUpload) {
     const actions = element('div', '', 'editor-actions');
     const submit = iconControl(element('button', '', 'primary'), 'check', 'Save', true);
     submit.type = 'submit';
-    submit.title = 'Save (Ctrl or Command + S)';
+    submit.title = 'Save (⌘S / Ctrl+S or ⌘Enter / Ctrl+Enter)';
     submit.setAttribute('aria-keyshortcuts', 'Control+S Meta+S Control+Enter Meta+Enter');
     const error = element('div', '', 'error');
     error.setAttribute('role', 'alert');
     error.hidden = true;
     const initial = code.value;
     const initialLanguage = language?.value;
-    cancelEdit = async () => {
+    cancelEdit = async (proceed) => {
       if (submit.disabled) return;
       if (code.value !== initial || note.value || language?.value !== initialLanguage) {
         const discard = await choose('Discard edits?', 'Your unsaved changes will be lost.',
           [['discard', 'Discard edits', 'danger']]);
         if (!discard) return;
       }
-      if (ticket === generation) go({ mode: 'preview' });
+      if (ticket !== generation) return;
+      if (proceed) proceed();
+      else go({ mode: 'preview' });
     };
     if (language) actions.append(language);
     actions.append(iconControl(button('', cancelEdit, 'quiet'), 'close', 'Cancel editing'), submit);
@@ -1079,5 +1074,5 @@ export function assetBrowser(base, afterWrite, uploadFiles, hideUpload) {
     });
   }
 
-  return { open, navigate, focusSearch, finishEditing, saveEdit, refreshVisibility };
+  return { open, navigate, finishEditing, saveEdit, refreshVisibility };
 }

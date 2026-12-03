@@ -3,6 +3,7 @@ import { $, element, button, link, request, run, formAction, notify, showError, 
 import { resources, uploadPickers, assetCover, attachmentSize, limitAttachments,
   resolveShareConflicts, shareAttachments, readDrop } from './files.js';
 import { markdownHtml } from './markdown.mjs';
+import { roomSearch } from './room-search.js';
 
 const viewIds = ['join-view', 'room-view', 'login-view', 'admin-view'];
 const roomLink = (code) => '/r/' + code;
@@ -236,7 +237,7 @@ function activateRoom(code, initial) {
   const form = $('message-form');
   const submitMessage = form.querySelector('button[type=submit]');
   const uploadProgress = $('chat-upload-progress');
-  const searchButton = $('chat-search');
+  const searchButton = $('room-search');
   const attachMenu = $('attach-menu');
   const attachToggle = $('attach-toggle');
   const galleryAdd = $('gallery-add');
@@ -254,6 +255,14 @@ function activateRoom(code, initial) {
   const expiry = closureFields('manage');
   $('manage-expiry').append(expiry.node);
   const assets = resources(base, refreshSoon, hideUpload);
+  const search = roomSearch(base, {
+    navigate(action) {
+      if (!assets.finishEditing(action)) action();
+    },
+    openAsset: assets.openAsset,
+    findMessage: findChatMessage,
+    renderMessage: message,
+  });
   let mode = 'text';
   let attachments = [];
   let picking = false;
@@ -271,7 +280,6 @@ function activateRoom(code, initial) {
   let assetReturn = '#assets';
   let people = [];
   let peopleModal;
-  let chatSearch;
   let roomSettings;
   let checkingManagement = false;
   let nextManagementCheck = 0;
@@ -320,8 +328,7 @@ function activateRoom(code, initial) {
   }
 
   function openChatAsset(id, version) {
-    chatSearch?.el.close();
-    assets.openAsset(id, version);
+    search.closeAnd(() => assets.openAsset(id, version));
   }
 
   function moderationPath() {
@@ -476,109 +483,22 @@ function activateRoom(code, initial) {
     }
   }
 
-  iconControl(searchButton, 'search', 'Search chat');
-  searchButton.title = 'Search chat (/)';
-  searchButton.addEventListener('click', openChatSearch);
+  iconControl(searchButton, 'search', 'Search room');
+  searchButton.title = 'Search room (⌘K / Ctrl+K)';
+  searchButton.addEventListener('click', search.open);
+  $('share-room').prepend(glyph('link'));
+  $('leave-room').prepend(glyph('leave'));
 
-  function openChatSearch() {
-    if (chatSearch) return;
-    const modal = present('Search chat');
-    chatSearch = modal;
-    modal.el.addEventListener('close', () => { chatSearch = undefined; }, { once: true });
-    const form = element('form', '', 'chat-search-form');
-    const query = element('input');
-    query.type = 'search';
-    query.required = true;
-    query.maxLength = 160;
-    query.placeholder = 'Messages, names, or files…';
-    query.setAttribute('aria-label', 'Search term');
-    const submit = element('button', 'Search', 'primary');
-    submit.type = 'submit';
-    form.append(query, submit);
-    const resultPanel = element('div', '', 'chat-search-panel');
-    const results = element('ul', '', 'chat-search-results');
-    const status = element('p', '', 'muted');
-    status.setAttribute('role', 'status');
-    let next;
-    let term;
-    let searchGeneration = 0;
-    const more = button('More results', () => load(next), 'quiet');
-    more.hidden = true;
-    resultPanel.append(status, results, more);
-    const context = element('div', '', 'chat-context');
-    context.hidden = true;
-    modal.body.append(form, resultPanel, context);
-    query.focus();
-    formAction(form, async () => {
-      modal.error('');
-      term = query.value.trim();
-      if (!term) return;
-      await load();
-    }, modal.error);
-
-    async function load(before) {
-      const ticket = before ? searchGeneration : ++searchGeneration;
-      if (!before) {
-        results.replaceChildren();
-        status.textContent = 'Searching…';
-        more.hidden = true;
-      }
-      const params = new URLSearchParams({ q: term });
-      if (before) params.set('before', before);
-      let page;
-      try {
-        page = await request(base + 'message-search?' + params);
-      } catch (error) {
-        if (ticket !== searchGeneration || chatSearch !== modal) return;
-        if (!before) status.textContent = '';
-        throw error;
-      }
-      if (chatSearch !== modal || ticket !== searchGeneration) return;
-      for (const hit of page.items) {
-        const result = element('li');
-        const open = button('', () => showResult(hit.id), 'chat-search-hit');
-        const meta = element('span', '', 'chat-search-hit-meta');
-        meta.append(element('strong', hit.author), element('span', dateTime(hit.created)));
-        open.append(meta);
-        if (hit.excerpt) open.append(element('span', hit.excerpt, 'chat-search-excerpt'));
-        if (hit.files) open.append(element('span', hit.files, 'attachment-meta'));
-        result.append(open);
-        results.append(result);
-      }
-      next = page.next;
-      more.hidden = next === null;
-      status.textContent = results.children.length
-        ? results.children.length + (next === null ? ' results' : ' results loaded') : 'No messages found.';
-    }
-
-    async function showResult(id) {
-      const row = $('chat-line-' + id);
-      if (row) {
-        modal.el.close();
-        row.tabIndex = -1;
-        row.focus({ preventScroll: true });
-        row.scrollIntoView({ block: 'center' });
-        return;
-      }
-      const ticket = ++searchGeneration;
-      const batch = await request(base + 'messages?around=' + id);
-      if (chatSearch !== modal || ticket !== searchGeneration) return;
-      const back = button('Back to results', () => {
-        context.hidden = true;
-        form.hidden = resultPanel.hidden = false;
-        query.focus();
-      }, 'quiet');
-      const messages = element('ol', '', 'chat-context-messages');
-      for (const data of batch) {
-        const row = message(data, true);
-        if (data.id === id) row.classList.add('context-match');
-        messages.append(row);
-      }
-      context.replaceChildren(back, messages);
-      form.hidden = resultPanel.hidden = true;
-      context.hidden = false;
-      back.focus();
-    }
+  function findChatMessage(id) {
+    const row = $('chat-line-' + id);
+    if (!row) return;
+    return () => {
+      location.hash = '#chat';
+      showScreen();
+      row.tabIndex = -1;
+      row.focus({ preventScroll: true });
+      row.scrollIntoView({ block: 'center' });
+    };
   }
 
   function nearBottom() {
@@ -604,7 +524,6 @@ function activateRoom(code, initial) {
     }
     const restorePosition = showChat && chat.hidden;
     chat.hidden = !showChat;
-    searchButton.hidden = !showChat;
     gallery.hidden = activeLink !== 'gallery-link' || showAsset;
     if (gallery.hidden) galleryAdd.open = false;
     assetScreen.hidden = !showAsset;
@@ -780,7 +699,7 @@ function activateRoom(code, initial) {
   function updateSubmitLabel() {
     const label = mode === 'code' && picker.selected ? 'Save' : 'Send';
     submitMessage.textContent = label;
-    submitMessage.title = label + ' (Ctrl or Command + Enter)';
+    submitMessage.title = label + ' (⌘Enter / Ctrl+Enter)';
   }
 
   function setMode(value, focus = input) {
@@ -803,7 +722,6 @@ function activateRoom(code, initial) {
   });
   iconControl($('attach-files'), 'file', 'Files', true);
   iconControl($('attach-folder'), 'folder', 'Folder', true);
-  $('asset-search-field').prepend(glyph('search'));
   iconControl($('hidden-uploads'), 'eyeOff', 'Hidden uploads');
   iconControl(galleryAddToggle, 'plus', 'Add', true);
   iconControl($('pick-file'), 'file', 'Upload files', true);
@@ -905,16 +823,6 @@ function activateRoom(code, initial) {
     picker.reset();
     setMode('code', snippetName);
   });
-  input.addEventListener('keydown', (event) => {
-    if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) {
-      event.preventDefault();
-      form.requestSubmit();
-    }
-    if (mode === 'code' && event.key === 'Tab' && !event.shiftKey && !event.ctrlKey && (event.metaKey || event.altKey)) {
-      event.preventDefault();
-      input.setRangeText('    ', input.selectionStart, input.selectionEnd, 'end');
-    }
-  });
   formAction(form, async () => {
     if (picking) throw new Error('Wait for the folder to finish loading.');
     const sent = input.value;
@@ -979,27 +887,35 @@ function activateRoom(code, initial) {
     if (location.hash === '#manage') void checkManagement();
   });
   window.addEventListener('keydown', (event) => {
-    if (!alive || event.defaultPrevented || event.isComposing || $('dialog').open) return;
-    if (!assetScreen.hidden && (event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey &&
-        event.key.toLowerCase() === 's' && assets.saveEdit()) {
+    if (!alive || event.defaultPrevented || event.isComposing || event.keyCode === 229) return;
+    const dialogOpen = $('dialog').open;
+    const key = event.key.toLowerCase();
+    const command = event.ctrlKey !== event.metaKey && !event.altKey && !event.shiftKey;
+    if (command && key === 'k' && (!dialogOpen || search.active)) {
+      event.preventDefault();
+      if (!event.repeat) search.open();
+      return;
+    }
+    if (dialogOpen) return;
+
+    if (command && !assetScreen.hidden && (key === 's' || key === 'enter') && assets.saveEdit()) {
       event.preventDefault();
       return;
     }
+    if (command && key === 'enter' && !chat.hidden && event.target.closest?.('#message-form')) {
+      event.preventDefault();
+      if (!event.repeat) form.requestSubmit();
+      return;
+    }
     if (event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return;
-    if (event.key === 'Escape' && !assetScreen.hidden) {
+    if (key === 'escape' && !assetScreen.hidden) {
       event.preventDefault();
       if (!assets.finishEditing()) location.hash = assetReturn;
       return;
     }
-    if (event.key === '/' && !event.target.closest?.('input, textarea, select, [contenteditable]')) {
-      if (!assetScreen.hidden && assets.focusSearch()) event.preventDefault();
-      else if (!gallery.hidden) {
-        event.preventDefault();
-        $('asset-search').focus();
-      } else if (!chat.hidden) {
-        event.preventDefault();
-        openChatSearch();
-      }
+    if (key === '/' && !event.target.closest?.('input, textarea, select, [contenteditable]')) {
+      event.preventDefault();
+      if (!event.repeat) search.open();
     }
   });
   state(initial);

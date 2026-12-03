@@ -108,7 +108,7 @@ class TempChatTest(unittest.TestCase):
     def test_static_pages_and_health(self):
         for path in ('/', '/admin', '/r/001234', '/app.js', '/asset-view.js', '/files.js', '/ui.js', '/style.css',
                      '/markdown.mjs', '/vendor/markdown-it.mjs', '/vendor/fonts/FiraCode-Regular.woff2',
-                     '/pdf-preview.js', '/vendor/pdfjs/pdf.min.mjs', '/vendor/pdfjs/pdf.worker.min.mjs'):
+                     '/room-search.js', '/pdf-preview.js', '/vendor/pdfjs/pdf.min.mjs', '/vendor/pdfjs/pdf.worker.min.mjs'):
             with self.subTest(path=path):
                 self.assertTrue(self.call(self.ala, 200, 'GET', path))
         self.assertIn(b'<html lang="en">', self.call(self.ala, 200, 'GET', '/'))
@@ -800,3 +800,31 @@ class TempChatTest(unittest.TestCase):
         self.call(self.ola, 200, 'POST', other_base + 'join', {'nick': 'Ola'})
         self.assertEqual(self.call(self.ola, 200, 'GET', other_base + 'message-search?q=Raport')['items'], [])
         self.call(self.ola, 404, 'GET', other_base + f'messages?around={target}')
+
+    def test_room_search_combines_results_and_keeps_both_search_cursors(self):
+        base = self.room()
+        for index in range(8):
+            self.call(self.ala, 200, 'POST', base + 'messages', {'kind': 'text', 'body': f'Workshop note {index}'})
+        entries = {f'src/workshop-{index}.txt': b'notes' for index in range(8)}
+        project = self.save(make_packet('Project', 'folder', entries))
+        self.call(self.ala, 200, 'POST', base + 'messages',
+                  {'kind': 'code', 'title': 'Workshop helper', 'lang': 'python', 'body': 'print("Ready")'})
+        private = self.save(make_packet('Workshop private.txt', 'file', {'Workshop private.txt': b'private'}))
+        self.call(self.ala, 200, 'POST', base + f'assets/{private["asset"]}/1/visibility', {'hidden': True})
+        request = base + 'room-search?q=workshop'
+        self.call(self.ola, 401, 'GET', request)
+        self.call(self.ala, 400, 'GET', base + 'room-search?q=')
+        page = self.call(self.ala, 200, 'GET', request)
+        messages, matches = page['messages'], page['assets']
+        self.assertEqual(len(messages['items']), 6)
+        self.assertEqual(matches['items'][0]['name'], 'Workshop helper')
+        self.assertEqual(len(matches['items']), 6)
+        rest = self.call(self.ala, 200, 'GET', base + f'search?q=workshop&offset={matches["next"]}')
+        self.assertCountEqual([item['path'] for item in matches['items'] + rest['items'] if item['id'] == project['asset']],
+                              entries)
+        tail = self.call(self.ala, 200, 'GET', base + f'message-search?q=workshop&before={messages["next"]}')
+        excerpts = [item['excerpt'] for item in messages['items'] + tail['items']]
+        self.assertCountEqual([text for text in excerpts if text.startswith('Workshop note')],
+                              [f'Workshop note {index}' for index in range(8)])
+        self.assertEqual(self.call(self.ala, 200, 'GET', base + 'room-search?q=private'),
+                         {'assets': {'items': [], 'next': None}, 'messages': {'items': [], 'next': None}})

@@ -14,7 +14,8 @@ The hosted app requires a room invite. Run your own instance to create and manag
 
 | | What you can do |
 | --- | --- |
-| **Chat** | Write Markdown, search the full room history, and drag files or folders into a message with an optional caption. Reopen active rooms from **Recent rooms** in the same browser. |
+| **Chat** | Write Markdown and drag files or folders into a message with an optional caption. Reopen active rooms from **Recent rooms** in the same browser. |
+| **Room search** | Use the search button in the room header to find messages, code snippets, files, and folder paths from any room view. |
 | **Files and folders** | Search paths, browse a resizable file tree, download individual files or a folder as ZIP, and preview PDFs, Markdown, CSV, and TSV. |
 | **Versions** | Upload a new version or a separate copy when a name is already used. Edit code snippets and UTF-8 files in the browser, compare changes side by side or inline, and restore an earlier revision as a new version. |
 | **Room controls** | Uploaders and administrators can hide a version and restore it from **Assets → Hidden uploads**. Administrators can close rooms immediately, after a period without participants, or at a scheduled date and time. |
@@ -96,13 +97,14 @@ Uploaded PDFs open in the browser with page controls and 25–250% zoom. Select 
 
 ## Keyboard shortcuts
 
-| Shortcut | Action |
-| --- | --- |
-| `/` | Search chat, the asset gallery, or the current file tree. |
-| `Esc` | Close an asset preview and return to chat or the gallery. |
-| `Ctrl/⌘ + Enter` | Send the current message. |
-| `Ctrl/⌘ + S` | Save the current file edit. |
-| `←` / `→` | Change pages when the PDF viewer has focus, or resize the file tree when its divider has focus. |
+| Action | macOS | Windows / Linux |
+| --- | --- | --- |
+| Search the current room | `⌘K` | `Ctrl+K` |
+| Send from the message composer | `⌘Enter` | `Ctrl+Enter` |
+| Save the file you are editing | `⌘S` or `⌘Enter` | `Ctrl+S` or `Ctrl+Enter` |
+| Close a dialog or go back from an asset preview | `Esc` | `Esc` |
+
+Press `↓` or `↑` to move through room search results and `Enter` to open a result. Press `/` outside a text field to open room search. Use `←` and `→` to change PDF pages when the viewer has focus, or to resize the file tree when its divider has focus.
 
 ## Development
 

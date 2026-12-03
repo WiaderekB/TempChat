@@ -162,7 +162,6 @@ export function resources(base, afterUpload, hideUpload) {
   const viewer = assetBrowser(base, afterUpload, (prefix, name, entries) => request(prefix + '/files', {
     method: 'POST', data: packetBody({ name, kind: 'folder', entries }),
   }), hideUpload);
-  const search = $('asset-search');
   const list = $('resources');
   const empty = $('assets-empty');
   const more = $('asset-more');
@@ -170,8 +169,6 @@ export function resources(base, afterUpload, hideUpload) {
   let tab = 'all';
   let busy = false;
   let rendered;
-  let searchTimer;
-  let generation = 0;
   let nextPage;
 
   function setNext(action) {
@@ -186,12 +183,9 @@ export function resources(base, afterUpload, hideUpload) {
 
   function render(value = catalog) {
     catalog = value;
-    const query = search.value.trim();
-    const signature = JSON.stringify([tab, query, value]);
+    const signature = JSON.stringify([tab, value]);
     if (signature === rendered) return;
     rendered = signature;
-    const ticket = ++generation;
-    clearTimeout(searchTimer);
     list.replaceChildren();
     setNext();
     const count = catalog.files.length + catalog.codes.length;
@@ -200,11 +194,6 @@ export function resources(base, afterUpload, hideUpload) {
     $('all-tab').setAttribute('aria-pressed', String(tab === 'all'));
     $('files-tab').setAttribute('aria-pressed', String(tab === 'files'));
     $('snippets-tab').setAttribute('aria-pressed', String(tab === 'codes'));
-    if (query) {
-      showEmpty('Searching…');
-      searchTimer = setTimeout(() => void searchPage(query, tab, 0, ticket), 180);
-      return;
-    }
     const source = tab === 'all' ? [...catalog.files, ...catalog.codes].sort((a, b) => b.created - a.created || b.id - a.id) : catalog[tab];
     showEmpty(source.length ? '' : {
       all: 'No assets yet. Drop files or folders here, or add a code snippet.',
@@ -217,22 +206,6 @@ export function resources(base, afterUpload, hideUpload) {
       appendCards(source.slice(offset, offset + GALLERY_PAGE));
       const next = offset + GALLERY_PAGE;
       setNext(next < source.length ? () => showPage(next) : undefined);
-    }
-  }
-
-  async function searchPage(query, category, offset, ticket) {
-    try {
-      const params = new URLSearchParams({ q: query, category, offset });
-      const result = await request(base + 'search?' + params);
-      if (ticket !== generation) return;
-      showEmpty(list.childElementCount || result.items.length ? '' : 'No files or assets match your search.');
-      appendCards(result.items);
-      setNext(result.next === null ? undefined : () => searchPage(query, category, result.next, ticket));
-    } catch (error) {
-      if (ticket === generation) {
-        showEmpty(error.message);
-        setNext(() => searchPage(query, category, offset, ticket));
-      }
     }
   }
 
@@ -334,10 +307,9 @@ export function resources(base, afterUpload, hideUpload) {
     $(id).addEventListener('click', () => { tab = filter; render(); });
   }
 
-  search.addEventListener('input', () => render());
   more.addEventListener('click', () => { if (nextPage) run(more, nextPage); });
 
-  return { render, navigate: viewer.navigate, openAsset: viewer.open, focusSearch: viewer.focusSearch,
+  return { render, navigate: viewer.navigate, openAsset: viewer.open,
     refreshVisibility: viewer.refreshVisibility,
     finishEditing: viewer.finishEditing, saveEdit: viewer.saveEdit };
 }
