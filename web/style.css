@@ -162,10 +162,12 @@ body:has(#room-view:not([hidden])) .top { display: none; }
 .people-icon::before, .people-icon::after { content: ""; position: absolute; left: 50%; transform: translateX(-50%); border: 1.4px solid currentColor; }
 .people-icon::before { top: 0; width: .29rem; height: .29rem; border-radius: 50%; }
 .people-icon::after { bottom: 0; width: .72rem; height: .34rem; border-radius: .6rem .6rem .14rem .14rem; }
-.room-nav { grid-area: nav; display: flex; gap: .2rem; }
+.room-nav { grid-area: nav; position: relative; isolation: isolate; display: flex; gap: .2rem; }
+.room-tab-indicator { position: absolute; z-index: -1; inset-block: 0; pointer-events: none; background: #21362f; border: 1px solid #39574d; border-radius: .5rem; }
 .room-nav a { display: inline-flex; gap: .35rem; align-items: center; min-height: 2.5rem; padding: .25rem .62rem; color: var(--muted); font-weight: 660; font-size: .875rem; text-decoration: none; border: 1px solid transparent; border-radius: .5rem; }
 .room-nav a:hover { color: var(--text); background: var(--raised); }
 .room-nav a[aria-current] { color: var(--accent); background: #21362f; border-color: #39574d; }
+.room-nav:has(.room-tab-indicator:not([hidden])) a[aria-current] { background: transparent; border-color: transparent; }
 .chat { position: relative; display: grid; grid-template-rows: minmax(0, 1fr) auto; min-height: 0; }
 .chat-drop-hint { display: none; position: absolute; z-index: 4; inset: auto 0 5rem; width: max-content; max-width: calc(100% - 2rem); margin: auto; padding: .65rem 1rem; background: #223b33; color: var(--accent); border: 1px dashed var(--accent); border-radius: .55rem; pointer-events: none; }
 .chat.attaching-drop .chat-drop-hint { display: block; }
@@ -518,6 +520,63 @@ dialog .section-head { position: sticky; top: 0; background: var(--panel); }
 .dialog-form .small-actions { margin-top: .5rem; }
 #notice { position: fixed; z-index: 2; bottom: 1rem; right: 1rem; max-width: min(30rem, calc(100% - 2rem)); color: var(--text); background: #263832; border: 1px solid #577a6c; border-radius: .65rem; box-shadow: 0 12px 38px #0007; padding: .75rem 1rem; overflow-wrap: anywhere; }
 #notice.is-error { background: #422a2e; border-color: #a46060; }
+.submit-progress { position: relative; overflow: hidden; }
+.submit-progress[aria-busy="true"]::after {
+  content: ""; position: absolute; inset: auto auto .15rem 0; width: 32%; height: 2px;
+  background: currentColor; border-radius: 2px; pointer-events: none;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  :root {
+    --motion-control: 140ms;
+    --motion-panel: 210ms;
+    --motion-ease: cubic-bezier(.2, .75, .3, 1);
+    --motion-tail: cubic-bezier(.42, 0, .35, 1);
+  }
+  :is(button, .button, .room-nav a, .gallery-card) {
+    transition: background-color var(--motion-control), border-color var(--motion-control), color var(--motion-control);
+  }
+  .room-tab-indicator[data-slide] { transition: left var(--motion-panel) var(--motion-ease), right var(--motion-panel) var(--motion-tail); }
+  .room-tab-indicator[data-slide="right"] { transition-timing-function: var(--motion-tail), var(--motion-ease); }
+
+  :is(.attach-options, .gallery-add-options) {
+    opacity: 0; transform: var(--menu-rest);
+    transition: opacity var(--motion-control), transform var(--motion-control) var(--motion-ease);
+  }
+  .attach-options { --menu-rest: translateY(4px) scale(.98); transform-origin: left bottom; }
+  .gallery-add-options { --menu-rest: translateY(-4px) scale(.98); transform-origin: right top; }
+  details[open] > :is(.attach-options, .gallery-add-options) { opacity: 1; transform: none; }
+  details:not([open]) > :is(.attach-options, .gallery-add-options) { pointer-events: none; interactivity: inert; }
+
+  dialog { opacity: 0; transform: translateY(6px) scale(.99); transition: opacity var(--motion-control), transform var(--motion-panel) var(--motion-ease); }
+  dialog[open] { opacity: 1; transform: none; }
+  dialog::backdrop { opacity: 0; transition: opacity var(--motion-control); }
+  dialog[open]::backdrop { opacity: 1; }
+  dialog:not([open]), dialog:not([open])::backdrop { pointer-events: none; }
+
+  @supports (interactivity: inert) {
+    dialog { transition-property: opacity, transform, display, overlay; transition-behavior: allow-discrete; }
+    dialog:not([open]) { interactivity: inert; }
+    dialog::backdrop { transition-property: opacity, display, overlay; transition-behavior: allow-discrete; }
+    :is(.attach-menu, .gallery-add)::details-content { transition: content-visibility var(--motion-control) allow-discrete; }
+  }
+  @starting-style {
+    details[open] > :is(.attach-options, .gallery-add-options) { opacity: 0; transform: var(--menu-rest); }
+    dialog[open] { opacity: 0; transform: translateY(6px) scale(.99); }
+    dialog[open]::backdrop { opacity: 0; }
+  }
+
+  .submit-progress[aria-busy="true"]::after { animation: save-progress 950ms var(--motion-ease) infinite alternate; }
+  #notice:not([hidden]) { animation: notice-in var(--motion-control) var(--motion-ease); }
+}
+
+@keyframes save-progress {
+  to { transform: translateX(212%); }
+}
+@keyframes notice-in {
+  from { opacity: 0; transform: translateY(.25rem); }
+}
+
 @media (max-width: 760px) {
   .landing { grid-template-columns: 1fr; max-width: 34rem; padding-block: 2.5rem; }
   .intro h1 { font-size: clamp(2.25rem, 7vw, 3.5rem); }

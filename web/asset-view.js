@@ -1028,7 +1028,7 @@ export function assetBrowser(base, afterWrite, uploadFiles, hideUpload) {
     note.placeholder = 'Optional change note';
     note.setAttribute('aria-label', note.placeholder);
     const actions = element('div', '', 'editor-actions');
-    const submit = iconControl(element('button', '', 'primary'), 'check', 'Save', true);
+    const submit = iconControl(element('button', '', 'primary submit-progress'), 'check', 'Save', true);
     submit.type = 'submit';
     submit.title = 'Save (⌘S / Ctrl+S or ⌘Enter / Ctrl+Enter)';
     submit.setAttribute('aria-keyshortcuts', 'Control+S Meta+S Control+Enter Meta+Enter');

@@ -249,6 +249,10 @@ function activateRoom(code, initial) {
   const chat = $('chat-screen');
   const gallery = $('gallery-screen');
   const assetScreen = $('asset-screen');
+  const nav = $('room-nav');
+  const tabIndicator = $('room-tab-indicator');
+  const roomTabs = Array.from(nav.querySelectorAll('a'));
+  const navResize = new ResizeObserver(() => placeTabIndicator(nav.querySelector('[aria-current]')));
   const management = $('manage-screen');
   const manageLink = $('manage-link');
   const settingsName = $('manage-name');
@@ -510,6 +514,22 @@ function activateRoom(code, initial) {
     latest.hidden = true;
   }
 
+  function placeTabIndicator(tab, slide = false) {
+    const target = tab.getBoundingClientRect();
+    if (!target.width) return;
+    const bounds = nav.getBoundingClientRect();
+    if (slide && !tabIndicator.hidden) {
+      const current = tabIndicator.getBoundingClientRect();
+      const movesRight = target.left + target.right > current.left + current.right;
+      tabIndicator.dataset.slide = movesRight ? 'right' : 'left';
+    } else {
+      delete tabIndicator.dataset.slide;
+    }
+    tabIndicator.style.left = (target.left - bounds.left) + 'px';
+    tabIndicator.style.right = (bounds.right - target.right) + 'px';
+    tabIndicator.hidden = false;
+  }
+
   function showScreen() {
     const showAsset = assets.navigate(location.hash);
     const showGallery = showAsset || location.hash === '#assets' || location.hash === '#zasoby';
@@ -529,10 +549,13 @@ function activateRoom(code, initial) {
     assetScreen.hidden = !showAsset;
     $('asset-toolbar').hidden = !showAsset;
     management.hidden = activeLink !== 'manage-link';
-    for (const id of ['chat-link', 'gallery-link', 'manage-link']) {
-      if (id === activeLink) $(id).setAttribute('aria-current', 'page');
-      else $(id).removeAttribute('aria-current');
+    const previousTab = nav.querySelector('[aria-current]');
+    const activeTab = $(activeLink);
+    for (const tab of roomTabs) {
+      if (tab === activeTab) tab.setAttribute('aria-current', 'page');
+      else tab.removeAttribute('aria-current');
     }
+    if (previousTab !== activeTab || tabIndicator.hidden) placeTabIndicator(activeTab, true);
     if (restorePosition) {
       if (followLatest) scrollToLatest();
       else scroller.scrollTop = savedScroll;
@@ -601,6 +624,7 @@ function activateRoom(code, initial) {
     try {
       if (!await closeRoom(code)) return;
       alive = false;
+      navResize.disconnect();
       clearTimeout(timer);
       location.assign('/admin');
     } catch (error) {
@@ -678,6 +702,7 @@ function activateRoom(code, initial) {
     } catch (error) {
       if (error.status === 401 || error.status === 404) {
         alive = false;
+        navResize.disconnect();
         if ($('dialog').open) $('dialog').close();
         showJoin(code, error.message);
       } else if (alive) {
@@ -873,6 +898,7 @@ function activateRoom(code, initial) {
   $('leave-room').addEventListener('click', () => run($('leave-room'), async () => {
     await request(base + 'leave', { method: 'POST' });
     alive = false;
+    navResize.disconnect();
     clearTimeout(timer);
     location.assign('/');
   }));
@@ -922,6 +948,8 @@ function activateRoom(code, initial) {
   connected(true);
   assets.render();
   showScreen();
+  navResize.observe(nav);
+  for (const tab of roomTabs) navResize.observe(tab);
   void checkManagement();
   refreshSoon();
 }

@@ -114,11 +114,13 @@ export function upload(path, data, onProgress) {
 export async function run(control, action, feedback = notify) {
   if (control.disabled) return;
   control.disabled = true;
+  control.setAttribute('aria-busy', 'true');
   try {
     await action();
   } catch (error) {
     feedback(error.message, true, error);
   } finally {
+    control.removeAttribute('aria-busy');
     control.disabled = false;
   }
 }

@@ -60,7 +60,8 @@
           </div>
         </div>
       </div>
-      <nav class="room-nav" aria-label="Room navigation">
+      <nav class="room-nav" id="room-nav" aria-label="Room navigation">
+        <span class="room-tab-indicator" id="room-tab-indicator" aria-hidden="true" hidden></span>
         <a href="#chat" id="chat-link" aria-current="page">Chat</a>
         <a href="#assets" id="gallery-link">Assets <span id="asset-count" class="pill" hidden></span></a>
         <a href="#manage" id="manage-link" hidden>Manage</a>
@@ -218,7 +219,7 @@
             <input id="manage-name" maxlength="80" required>
             <div id="manage-expiry"></div>
             <p class="error" id="manage-error" role="alert" hidden></p>
-            <button class="primary" type="submit">Save changes</button>
+            <button class="primary submit-progress" type="submit">Save changes</button>
           </form>
         </section>
         <section class="panel management-panel" aria-labelledby="close-room-title">
