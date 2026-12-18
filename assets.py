@@ -223,10 +223,39 @@ def hidden_uploads(db, room, actor):
 
 
 def changed_uploads(db, room, since):
-    return [dict(row) for row in db.execute(
+    changes = [dict(row) for row in db.execute(
         'SELECT a.id AS asset,v.num,v.hidden,CASE WHEN v.hidden=0 THEN a.name END AS name,v.kind,'
         'CASE WHEN v.hidden=0 THEN v.size END AS size FROM versions v JOIN assets a ON a.id=v.asset '
         'WHERE a.room=? AND v.visibility_revision>?', (room, since))]
+    changes.extend(dict(row) for row in db.execute(
+        'SELECT id AS asset,1 AS deleted FROM assets WHERE room=? AND deleted_revision>?', (room, since)))
+    return changes
+
+
+def delete_file(db, room, asset, num, path, actor, author, now):
+    row, manifest = snapshot(db, room, asset, num)
+    require_latest_version(db, row)
+    uploader = db.execute('SELECT uploader FROM versions WHERE asset=? ORDER BY num LIMIT 1', (asset,)).fetchone()[0]
+    require(actor is None or actor == uploader, 403, 'Only the original uploader or a room manager can delete this asset.')
+    if path:
+        require(row['kind'] == 'folder' and manifest.get(path), 404, 'File not found.')
+        digest = manifest.pop(path)
+        size = db.execute('SELECT length(data) FROM blobs WHERE room=? AND digest=?', (room, digest)).fetchone()[0]
+        parent = path.rpartition('/')[0]
+        if parent:
+            manifest.setdefault(parent, None)
+        saved = revision(db, room, asset, {'nick': author, 'token': actor}, now,
+                         f'Removed {path}'[:200], manifest, row['size'] - size, 'folder')
+        return {**saved, 'path': parent}
+    db.execute('UPDATE rooms SET upload_revision=upload_revision+1 WHERE code=?', (room,))
+    db.execute("UPDATE assets SET name=char(0)||lower(hex(randomblob(16))),"
+               'deleted_revision=(SELECT upload_revision FROM rooms WHERE code=?) WHERE id=?', (room, asset))
+    db.execute("UPDATE messages SET kind='asset',body='',lang='' WHERE room=? AND asset=?", (room, asset))
+    db.execute('DELETE FROM versions WHERE asset=?', (asset,))
+    db.execute('DELETE FROM blobs WHERE room=? AND digest NOT IN ('
+               'SELECT entry.value FROM versions v JOIN assets a ON a.id=v.asset, json_each(v.manifest) entry '
+               'WHERE a.room=? AND entry.value IS NOT NULL)', (room, room))
+    return {'deleted': True}
 
 
 def store_blobs(db, room, contents):
@@ -249,7 +278,8 @@ def save_snippet(db, room, member, now, text, lang, data):
     asset = data.get('asset')
     if asset is None:
         name = data.get('title', '')
-        require(isinstance(name, str) and len(name) <= 80, 400, 'A name can contain up to 80 characters.')
+        require(isinstance(name, str) and '\0' not in name and len(name) <= 80, 400,
+                'A name can contain up to 80 characters.')
         asset = create_snippet(db, room, name.strip() or 'Code snippet')
     else:
         require(type(asset) is int and 0 < asset < 2**63, 400, 'Invalid code snippet.')

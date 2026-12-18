@@ -13,7 +13,9 @@
   <header class="top">
     <div class="top-inner">
       <a class="brand" href="/"><span class="brand-mark" aria-hidden="true">›_</span>Temp<span>Chat</span></a>
-      <nav aria-label="Main menu"><a id="nav-link" href="/admin">Admin panel</a></nav>
+      <nav class="site-nav" aria-label="Main menu">
+        <a href="/account">My rooms</a><a id="nav-link" href="/admin">Admin panel</a>
+      </nav>
     </div>
   </header>
 
@@ -97,7 +99,7 @@
       <div class="room-actions">
         <button class="quiet" type="button" id="room-search" aria-haspopup="dialog" aria-keyshortcuts="Meta+K Control+K">Search room</button>
         <button class="quiet" type="button" id="show-people" aria-haspopup="dialog" title="Participants"><span class="people-icon" aria-hidden="true"></span><span id="people-count">0</span></button>
-        <button class="quiet room-compact-action" type="button" id="share-room" aria-label="Copy link" title="Copy link"><span>Copy link</span></button>
+        <button class="quiet room-compact-action" type="button" id="share-room" aria-label="Invite to room" title="Invite to room"><span>Invite</span></button>
         <button class="quiet room-compact-action" type="button" id="leave-room" aria-label="Leave" title="Leave"><span>Leave</span></button>
       </div>
     </header>
@@ -156,8 +158,8 @@
               <button class="compose-mode quiet" id="code-mode" type="button" aria-pressed="false">Code</button>
             </div>
             <label class="sr-only" for="message-text">Message</label>
-            <textarea id="message-text" maxlength="64000" placeholder="Write a message…" rows="1" required></textarea>
-            <button type="submit" class="primary" title="Send (⌘Enter / Ctrl+Enter)" aria-keyshortcuts="Control+Enter Meta+Enter">Send</button>
+            <textarea id="message-text" maxlength="64000" placeholder="Write a message…" rows="1" title="Enter sends. Shift+Enter adds a new line." required></textarea>
+            <button type="submit" class="primary" title="Send (Enter)" aria-keyshortcuts="Enter">Send</button>
           </form>
         </div>
       </div>
@@ -245,12 +247,55 @@
     </section>
   </main>
 
-  <main class="workspace admin" id="admin-view" hidden>
+  <main class="landing single" id="account-login-view" hidden>
+    <section class="panel join-card" aria-labelledby="account-login-title">
+      <h1 id="account-login-title">Log in</h1>
+      <form id="account-login-form">
+        <div id="account-username-field">
+          <label for="account-username">Username</label>
+          <input id="account-username" name="username" autocomplete="username" maxlength="32" required>
+        </div>
+        <label for="account-password">Password</label>
+        <input type="password" id="account-password" name="password" autocomplete="current-password" maxlength="1024" required>
+        <p id="account-password-hint" class="muted" hidden>Use at least 12 characters.</p>
+        <p id="account-login-error" class="error" role="alert" hidden></p>
+        <button id="account-login-submit" type="submit" class="primary">Log in</button>
+      </form>
+    </section>
+  </main>
+
+  <main class="workspace admin" id="account-view" hidden>
     <header class="workspace-head">
-      <div class="workspace-title"><p class="eyebrow">Administration</p><h1>Rooms</h1></div>
-      <div class="workspace-actions"><button type="button" id="admin-logout">Log out</button></div>
+      <div class="workspace-title"><h1>My rooms</h1><p id="account-room-limit" class="muted" role="status"></p></div>
+      <div class="workspace-actions"><button type="button" id="account-logout">Log out</button></div>
     </header>
     <div class="admin-grid">
+      <section class="panel" aria-labelledby="owned-title">
+        <div class="section-head"><h2 id="owned-title">Active rooms</h2></div>
+        <div id="owned-rooms" class="admin-rooms"></div>
+      </section>
+      <section class="panel create-panel" aria-labelledby="owned-create-title">
+        <h2 id="owned-create-title">Create room</h2>
+        <form id="account-create-form">
+          <label for="owned-title-input">Room name</label>
+          <input id="owned-title-input" required maxlength="80" placeholder="e.g. Java lab">
+          <div id="owned-expiry"></div>
+          <button type="submit" class="primary">Create room</button>
+        </form>
+      </section>
+    </div>
+  </main>
+
+  <main class="workspace admin" id="admin-view" hidden>
+    <header class="workspace-head">
+      <div class="workspace-title"><h1>Administration</h1></div>
+      <div class="workspace-actions"><button type="button" id="admin-logout">Log out</button></div>
+    </header>
+    <nav class="segmented admin-tabs" aria-label="Administration">
+      <button type="button" id="admin-rooms-tab" aria-pressed="true" aria-controls="admin-rooms-panel">Rooms</button>
+      <button type="button" id="admin-users-tab" aria-pressed="false" aria-controls="admin-users-panel">Users</button>
+    </nav>
+    <div class="admin-grid" id="admin-rooms-panel">
       <section class="panel" aria-labelledby="active-title">
         <div class="section-head"><h2 id="active-title">Active rooms</h2><span id="room-count" class="pill">0</span></div>
         <div id="active-rooms" class="admin-rooms"></div>
@@ -262,6 +307,22 @@
           <input id="new-title" required maxlength="80" placeholder="e.g. Java lab">
           <div id="new-expiry"></div>
           <button type="submit" class="primary">Create room</button>
+        </form>
+      </section>
+    </div>
+    <div class="admin-grid" id="admin-users-panel" hidden>
+      <section class="panel" aria-labelledby="users-title">
+        <div class="section-head"><h2 id="users-title">Users</h2></div>
+        <div id="account-list" class="admin-rooms"></div>
+      </section>
+      <section class="panel create-panel" aria-labelledby="invite-title">
+        <h2 id="invite-title">Add user</h2>
+        <form id="invite-form">
+          <label for="invite-username">Username</label>
+          <input id="invite-username" minlength="3" maxlength="32" required>
+          <label for="invite-limit">Active room limit</label>
+          <input type="number" id="invite-limit" min="0" max="100" step="1" value="3" required>
+          <button type="submit" class="primary">Create invitation</button>
         </form>
       </section>
     </div>

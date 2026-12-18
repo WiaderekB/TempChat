@@ -5,12 +5,14 @@ import { resources, uploadPickers, assetCover, attachmentSize, limitAttachments,
 import { markdownHtml } from './markdown.mjs';
 import { roomSearch } from './room-search.js';
 
-const viewIds = ['join-view', 'room-view', 'login-view', 'admin-view'];
+const viewIds = ['join-view', 'room-view', 'login-view', 'admin-view', 'account-login-view', 'account-view'];
 const roomLink = (code) => '/r/' + code;
 const fullLink = (code) => new URL(roomLink(code), location.origin).href;
 const roomAPI = (code) => '/api/room/' + code + '/';
 const adminAPI = '/api/admin/';
 const adminRoomAPI = (code) => adminAPI + 'rooms/' + code;
+const accountAPI = '/api/account/';
+const accountRoomAPI = (code) => accountAPI + 'rooms/' + code;
 const digits = (value) => value.replace(/[^0-9]/g, '').slice(0, 6);
 const formatCode = (value) => value.length > 3 ? value.slice(0, 3) + ' - ' + value.slice(3) : value;
 const shortTime = new Intl.DateTimeFormat('en-GB', { timeStyle: 'short' });
@@ -197,9 +199,9 @@ function closureFields(prefix) {
 
 function view(id) {
   for (const panel of viewIds) $(panel).hidden = panel !== id;
-  const admin = id === 'admin-view' || id === 'login-view';
-  $('nav-link').href = admin ? '/' : '/admin';
-  $('nav-link').textContent = admin ? 'Join room' : 'Admin panel';
+  const dashboard = id !== 'join-view' && id !== 'room-view';
+  $('nav-link').href = dashboard ? '/' : '/admin';
+  $('nav-link').textContent = dashboard ? 'Join room' : 'Admin panel';
 }
 
 function showJoin(code = '', message = '') {
@@ -258,7 +260,7 @@ function activateRoom(code, initial) {
   const settingsName = $('manage-name');
   const expiry = closureFields('manage');
   $('manage-expiry').append(expiry.node);
-  const assets = resources(base, refreshSoon, hideUpload);
+  const assets = resources(base, refreshSoon, hideUpload, deleteUpload);
   const search = roomSearch(base, {
     navigate(action) {
       if (!assets.finishEditing(action)) action();
@@ -285,6 +287,7 @@ function activateRoom(code, initial) {
   let people = [];
   let peopleModal;
   let roomSettings;
+  let managementAPI;
   let checkingManagement = false;
   let nextManagementCheck = 0;
   let newSnippetLanguage = '';
@@ -336,7 +339,7 @@ function activateRoom(code, initial) {
   }
 
   function moderationPath() {
-    return manageLink.hidden ? base : adminRoomAPI(code) + '/';
+    return managementAPI ? managementAPI + '/' : base;
   }
 
   async function setUploadHidden(item, hidden) {
@@ -353,6 +356,20 @@ function activateRoom(code, initial) {
     if (!confirm) return;
     await setUploadHidden(item, true);
     notify('Upload hidden.');
+  }
+
+  async function deleteUpload(item) {
+    const confirmed = await choose('Delete ' + item.name + '?',
+      item.path ? 'This removes the file from the next folder version. It stays available in earlier versions.'
+        : 'This permanently deletes this asset and all its versions.',
+      [['delete', item.path ? 'Remove file' : 'Delete permanently', 'danger']]);
+    if (!confirmed) return;
+    const query = item.path ? '?path=' + encodeURIComponent(item.path) : '';
+    const saved = await request(moderationPath() + 'assets/' + item.asset + '/' + item.num + '/delete' + query,
+      { method: 'DELETE' });
+    refreshSoon();
+    notify(item.path ? 'File removed from the folder.' : 'Asset deleted.');
+    return saved;
   }
 
   $('hidden-uploads').addEventListener('click', async () => {
@@ -386,8 +403,8 @@ function activateRoom(code, initial) {
   });
 
   function renderAttachment(slot, item) {
-    if (item.hidden) {
-      slot.replaceChildren(element('span', 'Attachment hidden', 'muted'));
+    if (item.hidden || item.deleted) {
+      slot.replaceChildren(element('span', item.deleted ? 'Attachment deleted' : 'Attachment hidden', 'muted'));
       return;
     }
     const card = button('', () => openChatAsset(item.asset, item.num), 'chat-attachment');
@@ -416,6 +433,7 @@ function activateRoom(code, initial) {
           () => openChatAsset(data.asset, data.num), 'snippet-heading');
         heading.title = 'Open full version';
       }
+      if (data.asset) bubble.dataset.codeAsset = data.asset;
       bubble.append(codeBlock(data.body, data.lang, { heading }));
     } else if (data.kind === 'asset' || data.kind === 'share') {
       if (data.kind === 'share' && data.body.trim()) appendMessageText(bubble, data, context);
@@ -565,7 +583,10 @@ function activateRoom(code, initial) {
   }
 
   function showManagementLink(allowed) {
-    if (!allowed) roomSettings = undefined;
+    if (!allowed) {
+      roomSettings = undefined;
+      managementAPI = undefined;
+    }
     $('room-view').classList.toggle('room-admin', allowed);
     if (manageLink.hidden === !allowed) return;
     manageLink.hidden = !allowed;
@@ -588,8 +609,14 @@ function activateRoom(code, initial) {
     nextManagementCheck = Date.now() + 30000;
     const previous = roomSettings;
     try {
-      const room = await request(adminRoomAPI(code));
+      let endpoint = adminRoomAPI(code);
+      const room = await request(endpoint).catch((error) => {
+        if (error.status !== 401 && error.status !== 404) throw error;
+        endpoint = accountRoomAPI(code);
+        return request(endpoint);
+      });
       if (!alive) return;
+      managementAPI = endpoint;
       if (roomSettings === previous) applyRoomSettings(room);
       showManagementLink(true);
     } catch (error) {
@@ -600,7 +627,7 @@ function activateRoom(code, initial) {
   }
 
   function managementError(error) {
-    if (error.status !== 401) throw error;
+    if (error.status !== 401 && error.status !== 404) throw error;
     showManagementLink(false);
     notify(error.message, true);
   }
@@ -612,7 +639,7 @@ function activateRoom(code, initial) {
     if (draft.title.trim() !== roomSettings.title) data.title = draft.title;
     if (!Object.keys(data).length) return notify('No changes to save.');
     try {
-      const { room } = await request(adminRoomAPI(code), { method: 'PATCH', data });
+      const { room } = await request(managementAPI, { method: 'PATCH', data });
       applyRoomSettings(room, draft);
       setRoomTitle(room.title);
       notify('Room settings saved.');
@@ -624,11 +651,12 @@ function activateRoom(code, initial) {
   const close = $('manage-close');
   close.addEventListener('click', () => run(close, async () => {
     try {
-      if (!await closeRoom(code)) return;
+      const endpoint = managementAPI;
+      if (!await closeRoom(code, endpoint)) return;
       alive = false;
       navResize.disconnect();
       clearTimeout(timer);
-      location.assign('/admin');
+      location.assign(endpoint.startsWith(accountAPI) ? '/account' : '/admin');
     } catch (error) {
       managementError(error);
     }
@@ -687,8 +715,16 @@ function activateRoom(code, initial) {
         const changes = await request(base + 'upload-visibility?after=' + uploadRevision);
         if (!alive) return;
         for (const item of changes) {
-          for (const slot of document.querySelectorAll('[data-upload="' + item.asset + ':' + item.num + '"]')) {
+          const selector = item.deleted ? '[data-upload^="' + item.asset + ':"]'
+            : '[data-upload="' + item.asset + ':' + item.num + '"]';
+          for (const slot of document.querySelectorAll(selector)) {
             renderAttachment(slot, item);
+            if (item.deleted) slot.closest('.bubble')?.querySelector('.attachment-note')?.remove();
+          }
+          if (item.deleted) {
+            for (const bubble of document.querySelectorAll('[data-code-asset="' + item.asset + '"]')) {
+              renderAttachment(bubble, item);
+            }
           }
         }
         assets.refreshVisibility(changes);
@@ -726,7 +762,8 @@ function activateRoom(code, initial) {
   function updateSubmitLabel() {
     const label = mode === 'code' && picker.selected ? 'Save' : 'Send';
     submitMessage.textContent = label;
-    submitMessage.title = label + ' (⌘Enter / Ctrl+Enter)';
+    submitMessage.title = label + ' (Enter)';
+    submitMessage.setAttribute('aria-keyshortcuts', 'Enter');
   }
 
   function setMode(value, focus = input) {
@@ -911,7 +948,7 @@ function activateRoom(code, initial) {
     renderPeople();
     peopleModal.el.addEventListener('close', () => { peopleModal = null; }, { once: true });
   });
-  $('share-room').addEventListener('click', () => copyText(fullLink(code), 'Room link copied.'));
+  $('share-room').addEventListener('click', () => showRoomInvite(code));
   $('leave-room').addEventListener('click', () => run($('leave-room'), async () => {
     await request(base + 'leave', { method: 'POST' });
     alive = false;
@@ -945,9 +982,9 @@ function activateRoom(code, initial) {
       event.preventDefault();
       return;
     }
-    if (command && key === 'enter' && !chat.hidden && event.target.closest?.('#message-form')) {
+    if (key === 'enter' && event.target === input && !event.shiftKey && !event.ctrlKey && !event.metaKey && !event.altKey) {
       event.preventDefault();
-      if (!event.repeat) form.requestSubmit();
+      if (!event.repeat && !submitMessage.disabled) form.requestSubmit();
       return;
     }
     if (event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return;
@@ -971,18 +1008,18 @@ function activateRoom(code, initial) {
   refreshSoon();
 }
 
-async function closeRoom(code) {
+async function closeRoom(code, endpoint = adminRoomAPI(code)) {
   const confirmed = await choose('Close room ' + formatCode(code) + '?',
     'Closing the room immediately deletes its messages, code, files, folders, and version history.',
     [['close', 'Close and delete data', 'danger']]);
   if (!confirmed) return false;
-  await request(adminRoomAPI(code), { method: 'DELETE' });
+  await request(endpoint, { method: 'DELETE' });
   return true;
 }
 
 let adminTimer;
 
-function roomCard(room) {
+function roomCard(room, roomEndpoint = adminRoomAPI, refresh = loadRooms) {
   const item = element('article', '', 'admin-room');
   const code = element('span', formatCode(room.code), 'mono room-id');
   const title = element('h3', room.title);
@@ -996,11 +1033,11 @@ function roomCard(room) {
   const actions = element('div', '', 'small-actions');
   actions.append(
     link('Open', roomLink(room.code)),
-    button('Copy link', () => copyText(fullLink(room.code), 'Room link copied.')),
-    button('Edit auto-close', () => changeClosure(room)),
+    button('Invite', () => showRoomInvite(room.code)),
+    button('Edit auto-close', () => changeClosure(room, roomEndpoint(room.code), refresh)),
     button('Close', async () => {
-      if (!await closeRoom(room.code)) return;
-      await loadRooms();
+      if (!await closeRoom(room.code, roomEndpoint(room.code))) return;
+      await refresh();
       notify('Room closed.');
     }, 'danger'),
   );
@@ -1008,7 +1045,7 @@ function roomCard(room) {
   return item;
 }
 
-function changeClosure(room) {
+function changeClosure(room, endpoint, refresh) {
   const modal = present('Room auto-close');
   const form = element('form', '', 'dialog-form');
   const expiry = closureFields('retention');
@@ -1019,9 +1056,9 @@ function changeClosure(room) {
   modal.body.append(form);
   formAction(form, async () => {
     const data = expiry.read(room);
-    if (Object.keys(data).length) await request(adminRoomAPI(room.code), { method: 'PATCH', data });
+    if (Object.keys(data).length) await request(endpoint, { method: 'PATCH', data });
     modal.el.close();
-    await loadRooms();
+    await refresh();
     notify('Auto-close settings saved.');
   }, modal.error);
 }
@@ -1034,7 +1071,7 @@ async function loadRooms() {
   if (snapshot === displayedRooms) return;
   displayedRooms = snapshot;
   $('room-count').textContent = rooms.length;
-  const content = rooms.length ? rooms.map(roomCard) : [element('p', 'No active rooms.', 'empty')];
+  const content = rooms.length ? rooms.map((room) => roomCard(room)) : [element('p', 'No active rooms.', 'empty')];
   $('active-rooms').replaceChildren(...content);
 }
 
@@ -1077,16 +1114,166 @@ formAction($('create-form'), async () => {
   $('create-form').reset();
   newExpiry.fill({ hours: 24, close_at: null });
   await loadRooms();
-  const modal = present('Room created');
+  showRoomInvite(room.code, true);
+});
+
+function showInvite(title, label, address, description, extra = []) {
+  const modal = present(title);
+  const input = element('input');
+  input.value = address;
+  input.readOnly = true;
+  input.setAttribute('aria-label', label);
   const actions = element('div', '', 'small-actions');
-  actions.append(button('Copy link', () => copyText(fullLink(room.code), 'Room link copied.')),
-    link('Open room', roomLink(room.code), 'button primary'));
-  modal.body.append(element('p', 'Room code: ' + formatCode(room.code), 'mono room-id'), actions);
+  actions.append(button('Copy link', () => copyText(address, 'Invite link copied.'), extra.length ? '' : 'primary'), ...extra);
+  modal.body.append(element('p', description), input, actions);
+  input.select();
+}
+
+function showRoomInvite(code, created = false) {
+  showInvite(created ? 'Room created' : 'Invite to room', 'Room invite link', fullLink(code),
+    'Share this link or give guests the room code ' + formatCode(code) + '.',
+    created ? [link('Open room', roomLink(code), 'button primary')] : []);
+}
+
+function showAccountInvite(invite) {
+  const address = new URL('/account', location.origin);
+  address.hash = 'invite=' + invite.invite;
+  showInvite('Account invitation', 'Account invite link', address.href,
+    'This one-time link expires on ' + dateTime(invite.expires) + '. The recipient chooses their own password.');
+}
+
+async function loadAccounts() {
+  const accounts = await request(adminAPI + 'users');
+  const cards = accounts.map((account) => {
+    const card = element('article', '', 'admin-room');
+    const detail = element('p', '', 'muted');
+    const status = account.active ? 'Active' : account.invite_expires * 1000 > Date.now() ? 'Invited' : 'Invitation expired';
+    detail.textContent = status + ' · ' + account.rooms + ' / ' + account.room_limit + ' active rooms';
+    const actions = element('div', '', 'small-actions');
+    actions.append(button('Edit room limit', () => editAccountLimit(account)));
+    if (!account.active) actions.append(button('New invite link', async () => {
+      showAccountInvite(await request(adminAPI + 'users/' + account.id + '/invite', { method: 'POST' }));
+      await loadAccounts();
+    }));
+    card.append(element('h3', account.username), detail, actions);
+    return card;
+  });
+  $('account-list').replaceChildren(...(cards.length ? cards : [element('p', 'No users yet.', 'empty')]));
+}
+
+function editAccountLimit(account) {
+  const modal = present('Room limit for ' + account.username);
+  const form = element('form', '', 'dialog-form');
+  const label = element('label', 'Active room limit');
+  const limit = element('input');
+  limit.type = 'number';
+  limit.min = 0;
+  limit.max = 100;
+  limit.required = true;
+  limit.value = account.room_limit;
+  limit.id = 'edit-account-limit';
+  label.htmlFor = limit.id;
+  const save = element('button', 'Save', 'primary');
+  save.type = 'submit';
+  form.append(label, limit, save);
+  modal.body.append(form);
+  limit.select();
+  formAction(form, async () => {
+    await request(adminAPI + 'users/' + account.id, { method: 'PATCH', data: { room_limit: limit.valueAsNumber } });
+    modal.el.close();
+    await loadAccounts();
+  }, modal.error);
+}
+
+for (const tab of ['rooms', 'users']) {
+  $('admin-' + tab + '-tab').addEventListener('click', () => run($('admin-' + tab + '-tab'), async () => {
+    for (const key of ['rooms', 'users']) {
+      $('admin-' + key + '-tab').setAttribute('aria-pressed', String(tab === key));
+      $('admin-' + key + '-panel').hidden = tab !== key;
+    }
+    if (tab === 'users') await loadAccounts();
+  }));
+}
+
+formAction($('invite-form'), async () => {
+  const signup = await request(adminAPI + 'users', { method: 'POST', data: {
+    username: $('invite-username').value,
+    room_limit: $('invite-limit').valueAsNumber,
+  } });
+  $('invite-form').reset();
+  showAccountInvite(signup);
+  await loadAccounts();
+});
+
+let inviteToken = location.pathname === '/account' ? new URLSearchParams(location.hash.slice(1)).get('invite') : null;
+const accountExpiry = closureFields('owned');
+$('owned-expiry').append(accountExpiry.node);
+
+function showAccountLogin(message = '') {
+  const claiming = inviteToken !== null;
+  view('account-login-view');
+  $('account-login-title').textContent = claiming ? 'Activate your account' : 'Log in';
+  $('account-login-submit').textContent = claiming ? 'Activate account' : 'Log in';
+  $('account-username-field').hidden = claiming;
+  $('account-username').required = !claiming;
+  $('account-password').autocomplete = claiming ? 'new-password' : 'current-password';
+  $('account-password').minLength = claiming ? 12 : 1;
+  $('account-password-hint').hidden = !claiming;
+  showError($('account-login-error'), message);
+}
+
+async function loadOwnedRooms() {
+  const account = await request(accountAPI + 'rooms');
+  $('account-room-limit').textContent = account.rooms.length + ' of ' + account.room_limit + ' active rooms';
+  const cards = account.rooms.map((room) => roomCard(room, accountRoomAPI, loadOwnedRooms));
+  $('owned-rooms').replaceChildren(...(cards.length ? cards : [element('p', 'No active rooms.', 'empty')]));
+  view('account-view');
+}
+
+formAction($('account-login-form'), async () => {
+  showError($('account-login-error'));
+  const claiming = inviteToken !== null;
+  const data = { password: $('account-password').value };
+  if (claiming) data.invite = inviteToken;
+  else data.username = $('account-username').value;
+  await request(accountAPI + (claiming ? 'claim' : 'login'), { method: 'POST', data });
+  $('account-login-form').reset();
+  if (claiming) {
+    inviteToken = null;
+    history.replaceState(null, '', '/account');
+  }
+  await loadOwnedRooms();
+}, (message) => showError($('account-login-error'), message));
+
+$('account-logout').addEventListener('click', () => run($('account-logout'), async () => {
+  await request(accountAPI + 'logout', { method: 'POST' });
+  showAccountLogin();
+}));
+
+formAction($('account-create-form'), async () => {
+  const room = await request(accountAPI + 'rooms', { method: 'POST', data: {
+    title: $('owned-title-input').value, ...accountExpiry.read(),
+  } });
+  $('account-create-form').reset();
+  accountExpiry.fill({ hours: 24, close_at: null });
+  showRoomInvite(room.code, true);
+  await loadOwnedRooms();
 });
 
 async function start() {
   if (location.pathname === '/admin') {
     await adminScreen();
+    return;
+  }
+  if (location.pathname === '/account') {
+    if (inviteToken !== null) showAccountLogin();
+    else {
+      try {
+        await loadOwnedRooms();
+      } catch (error) {
+        showAccountLogin(error.status === 401 ? '' : error.message);
+      }
+    }
     return;
   }
   const room = /^\/r\/([0-9]{6})$/.exec(location.pathname);

@@ -159,12 +159,12 @@ export function assetCover(kind, name) {
   return cover;
 }
 
-export function resources(base, afterUpload, hideUpload) {
+export function resources(base, afterUpload, hideUpload, deleteUpload) {
   const viewer = assetBrowser(base, afterUpload, (prefix, name, entries) => request(prefix + '/files', {
     method: 'POST', data: packetBody({ name, kind: 'folder', entries }),
   }), (prefix, file) => request(prefix + '/replace', {
     method: 'POST', data: packetBody(filePackets([file])[0]),
-  }), hideUpload);
+  }), hideUpload, deleteUpload);
   const list = $('resources');
   const empty = $('assets-empty');
   const more = $('asset-more');

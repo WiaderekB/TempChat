@@ -13,6 +13,7 @@ const iconPaths = {
   download: 'M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4',
   check: 'm5 12 4 4L19 6',
   close: 'm6 6 12 12M18 6 6 18',
+  trash: 'M4 7h16M9 7V4h6v3m3 0-1 13H7L6 7m4 3v7m4-7v7',
   attach: 'm8 13 7-7a2.1 2.1 0 0 1 3 3l-9 9a4.25 4.25 0 0 1-6-6l9-9a6.4 6.4 0 0 1 9 9l-8 8',
   folder: 'M3 6h6l2 2h10v11H3Z',
   file: 'M6 3h8l4 4v14H6ZM14 3v5h4M9 12h6m-6 4h6',

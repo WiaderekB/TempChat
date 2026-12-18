@@ -105,6 +105,83 @@ class TempChatTest(unittest.TestCase):
     def save(self, data, expected=200, client=None):
         return self.call(client or self.ala, expected, 'POST', self.base + 'assets', data)
 
+    def test_account_invites_are_single_use_and_only_admins_can_create_accounts(self):
+        self.call(self.ala, 401, 'POST', '/api/admin/users', {'username': 'alex'})
+        self.call(self.admin, 200, 'POST', '/api/admin/login', {'password': PASSWORD})
+        invite = self.call(self.admin, 200, 'POST', '/api/admin/users', {'username': 'Alex'})
+        newer = self.call(self.admin, 200, 'POST', '/api/admin/users/1/invite')
+        self.call(self.admin, 409, 'POST', '/api/admin/users', {'username': 'alex'})
+        self.call(self.ala, 404, 'POST', '/api/account/claim', {'invite': invite['invite'], 'password': PASSWORD})
+        self.call(self.ala, 200, 'POST', '/api/account/claim', {'invite': newer['invite'], 'password': PASSWORD})
+        self.call(self.ola, 404, 'POST', '/api/account/claim', {'invite': newer['invite'], 'password': PASSWORD})
+        self.assertEqual(self.call(self.ala, 200, 'GET', '/api/account/rooms')['room_limit'], 3)
+        self.call(self.ala, 401, 'GET', '/api/admin/users')
+        self.assertNotIn('invite_hash', self.call(self.admin, 200, 'GET', '/api/admin/users')[0])
+        self.call(self.ala, 200, 'POST', '/api/account/logout')
+        self.call(self.ala, 401, 'GET', '/api/account/rooms')
+        self.call(self.ala, 401, 'POST', '/api/account/login', {'username': 'alex', 'password': 'wrong password'})
+        self.call(self.ala, 200, 'POST', '/api/account/login', {'username': 'Alex', 'password': PASSWORD})
+        self.assertEqual(self.call(self.ala, 200, 'GET', '/api/account/rooms')['username'], 'alex')
+        self.call(self.admin, 404, 'POST', '/api/admin/users/1/invite')
+
+    def test_room_quota_is_atomic_and_owners_can_only_manage_their_rooms(self):
+        self.room()
+        invitation = self.call(self.admin, 200, 'POST', '/api/admin/users', {'username': 'host', 'room_limit': 1})
+        self.call(self.ala, 200, 'POST', '/api/account/claim', {'invite': invitation['invite'], 'password': PASSWORD})
+        other = Client(self.app)
+        other.cookies.update(self.ala.cookies)
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            results = list(pool.map(lambda client: client.call('POST', '/api/account/rooms', {'title': 'Host room'}),
+                                    (self.ala, other)))
+        self.assertEqual(sorted(status for status, *_ in results), [200, 409])
+        code = next(body['code'] for status, body, _ in results if status == 200)
+        own_room = '/api/account/rooms/' + code
+        self.call(self.ala, 200, 'PATCH', own_room, {'title': 'Renamed'})
+        self.call(self.ala, 404, 'DELETE', '/api/account/rooms/' + self.code)
+        self.call(self.ola, 401, 'DELETE', own_room)
+        self.call(self.ola, 200, 'POST', '/api/room/' + code + '/join', {'nick': 'Guest without account'})
+        self.assertEqual(self.call(self.ala, 200, 'GET', '/api/account/rooms')['rooms'][0]['title'], 'Renamed')
+        self.call(self.ala, 200, 'DELETE', own_room)
+        self.call(self.ala, 200, 'POST', '/api/account/rooms', {'title': 'Replacement room'})
+        self.call(self.admin, 200, 'PATCH', '/api/admin/users/1', {'room_limit': 0})
+        self.assertEqual(self.call(self.ala, 200, 'GET', '/api/account/rooms')['room_limit'], 0)
+        self.assertEqual(len(self.call(self.admin, 200, 'GET', '/api/admin/rooms')), 2)
+
+    def test_asset_deletion_removes_versions_redacts_chat_and_keeps_shared_blobs(self):
+        base = self.room()
+        self.call(self.ola, 200, 'POST', base + 'join', {'nick': 'Other'})
+        upload = make_packet('mistake.txt', 'file', {'mistake.txt': b'shared bytes'})
+        saved = self.call(self.ala, 200, 'POST', base + 'share', make_share('Keep this caption', upload))['attachments'][0]
+        asset = saved['asset']
+        version = self.save(make_packet('mistake.txt', 'file', {'mistake.txt': b'unique bytes'}, 'version'))['num']
+        keep = self.save(make_packet('copy.txt', 'file', {'copy.txt': b'shared bytes'}))['asset']
+        path = base + f'assets/{asset}/{version}/delete'
+        self.call(self.ola, 403, 'DELETE', path)
+        self.call(self.ala, 409, 'DELETE', base + f'assets/{asset}/1/delete')
+        self.call(self.ala, 200, 'DELETE', path)
+        self.call(self.ala, 404, 'GET', base + f'assets/{asset}/1/download')
+        self.assertEqual(self.call(self.ala, 200, 'GET', base + f'assets/{keep}/1/download'), b'shared bytes')
+        self.assertEqual(self.call(self.ola, 200, 'GET', base + 'upload-visibility'), [{'asset': asset, 'deleted': 1}])
+        message = self.call(self.ola, 200, 'GET', base + 'messages')[0]
+        self.assertEqual(message['body'], 'Keep this caption')
+        self.assertEqual(message['attachments'], [{'asset': asset, 'num': 1, 'deleted': True}])
+        self.assertEqual(self.call(self.ola, 200, 'GET', base + 'room-search?q=mistake.txt')['messages']['items'], [])
+        replacement = self.save(upload)
+        self.assertNotEqual(replacement['asset'], asset)
+        with closing(self.app.connect()) as db:
+            self.assertEqual([row['data'] for row in db.execute('SELECT data FROM blobs')], [b'shared bytes'])
+
+    def test_delete_inside_folder_creates_a_new_version_and_leaves_other_paths(self):
+        base = self.room()
+        saved = self.save(make_packet('folder', 'folder', {'src/a.txt': b'old', 'keep.txt': b'keep'}))
+        url = base + f'assets/{saved["asset"]}'
+        removed = self.call(self.admin, 200, 'DELETE',
+                            f'/api/admin/rooms/{self.code}/assets/{saved["asset"]}/1/delete?path=src/a.txt')
+        self.assertEqual((removed['num'], removed['path']), (2, 'src'))
+        self.call(self.ala, 404, 'GET', url + '/2/download?path=src/a.txt')
+        self.assertEqual(self.call(self.ala, 200, 'GET', url + '/1/download?path=src/a.txt'), b'old')
+        self.assertEqual(self.call(self.ala, 200, 'GET', url + '/2/download?path=keep.txt'), b'keep')
+
     def test_links_from_messages_and_captions_are_searchable_and_backfilled(self):
         base = self.room()
         address = 'https://example.com/doc?x=1&y=2#part'
@@ -525,6 +602,8 @@ class TempChatTest(unittest.TestCase):
             database = Path(directory, 'rooms.sqlite3')
             schema = Path(__file__).resolve().parents[1].joinpath('schema.sql').read_text()
             legacy = (schema.replace(", lang TEXT NOT NULL DEFAULT ''", '')
+                      .replace(', owner INTEGER REFERENCES accounts ON DELETE SET NULL', '')
+                      .replace(', deleted_revision INTEGER NOT NULL DEFAULT 0', '')
                       .replace('kind TEXT NOT NULL, UNIQUE(asset,num)', 'UNIQUE(asset,num)')
                       .replace(', sender TEXT, attachments TEXT', '')
                       .replace(', close_at INTEGER, history_id TEXT,\n upload_revision INTEGER NOT NULL DEFAULT 0', '')

@@ -318,7 +318,7 @@ function diffContent(data, from, version, split) {
   return result;
 }
 
-export function assetBrowser(base, afterWrite, uploadFiles, replaceWithFile, hideUpload) {
+export function assetBrowser(base, afterWrite, uploadFiles, replaceWithFile, hideUpload, deleteUpload) {
   const screen = $('asset-screen');
   const workspace = $('asset-workspace');
   const controls = $('asset-controls');
@@ -449,7 +449,7 @@ export function assetBrowser(base, afterWrite, uploadFiles, replaceWithFile, hid
     if (!route || !changes.some((item) => item.asset === route.id)) return;
     assetCache = undefined;
     treeCache = undefined;
-    if (changes.some((item) => item.asset === route.id && item.num === route.version && item.hidden)) {
+    if (changes.some((item) => item.asset === route.id && (item.deleted || item.num === route.version && item.hidden))) {
       location.hash = '#assets';
     } else if (route.mode !== 'edit') {
       void load(route, ++generation);
@@ -668,17 +668,29 @@ export function assetBrowser(base, afterWrite, uploadFiles, replaceWithFile, hid
     const menu = element('details', '', 'asset-menu gallery-add');
     const toggle = iconControl(element('summary', '', 'button quiet'), 'more', 'More actions');
     const panel = element('div', '', 'gallery-add-options');
-    function action(label, icon, run) {
+    function action(label, icon, run, style = 'quiet') {
       return iconControl(button('', () => {
         menu.open = false;
         return run();
-      }, 'quiet'), icon, label, true);
+      }, style), icon, label, true);
     }
     panel.append(action('Rename', 'rename', renameAsset));
     if (!nested && active.revision.kind !== 'folder') {
       panel.append(active.revision.kind === 'file' ? action('Replace with code', 'code', replaceAsset)
         : action('Replace with file', 'file', replaceAsset));
     }
+    panel.append(action('Delete', 'trash', async () => {
+      const { asset, route, revision } = active;
+      const ticket = generation;
+      const saved = await deleteUpload({ asset: asset.id, num: route.version, path: route.path,
+        name: route.path || revision.filename || asset.name });
+      if (!saved) return;
+      assetCache = undefined;
+      treeCache = undefined;
+      if (ticket !== generation) return;
+      if (saved.deleted) location.hash = '#assets';
+      else open(route.id, saved.num, saved.path);
+    }, active.asset.can_delete ? 'quiet' : 'quiet room-admin-only'));
     menu.append(toggle, panel);
     menu.addEventListener('keydown', (event) => {
       if (event.key !== 'Escape' || !menu.open) return;

@@ -30,7 +30,11 @@ MAX_CLOSE_AT = 253402300799  # 9999-12-31T23:59:59Z
 LAST_MESSAGE = 2**63 - 1
 CHAT_SEARCH_PAGE = 25
 ROOM_HISTORY_LIMIT = 25
+DEFAULT_ROOM_LIMIT = 3
+INVITE_LIFETIME = 48 * 3600
+ACCOUNT_SESSION_LIFETIME = 7 * 86400
 STATIC = {'/': 'index.html', '/admin': 'index.html', '/app.js': 'app.js',
+          '/account': 'index.html',
           '/files.js': 'files.js', '/ui.js': 'ui.js', '/style.css': 'style.css',
           '/room-search.js': 'room-search.js',
           '/asset-view.js': 'asset-view.js', '/pdf-preview.js': 'pdf-preview.js',
@@ -79,6 +83,19 @@ def token_hash(value):
     return hashlib.sha256(value.encode()).hexdigest()
 
 
+def username(data):
+    value = field(data, 'username', 32).lower()
+    require(re.fullmatch(r'[a-z0-9][a-z0-9_.-]{2,31}', value), 400,
+            'Use 3 to 32 letters, digits, dots, underscores or hyphens for the username.')
+    return value
+
+
+def room_limit(data):
+    value = data.get('room_limit', DEFAULT_ROOM_LIMIT)
+    require(type(value) is int and 0 <= value <= 100, 400, 'Choose a room limit between 0 and 100.')
+    return value
+
+
 class Request:
     def __init__(self, env):
         self.env = env
@@ -120,6 +137,7 @@ class App:
         self.searches = threading.BoundedSemaphore(2)
         self.tex_socket = tex_socket
         self.tex_job = threading.BoundedSemaphore()
+        self.password_checks = threading.BoundedSemaphore(2)
         with closing(self.connect()) as db:
             db.executescript((ROOT/'schema.sql').read_text())
             with db:
@@ -129,6 +147,8 @@ class App:
                     ('rooms', 'close_at', 'INTEGER'),
                     ('rooms', 'history_id', 'TEXT'),
                     ('rooms', 'upload_revision', 'INTEGER NOT NULL DEFAULT 0'),
+                    ('rooms', 'owner', 'INTEGER REFERENCES accounts ON DELETE SET NULL'),
+                    ('assets', 'deleted_revision', 'INTEGER NOT NULL DEFAULT 0'),
                     ('messages', 'sender', 'TEXT'),
                     ('messages', 'attachments', 'TEXT'),
                     ('versions', 'lang', "TEXT NOT NULL DEFAULT ''"),
@@ -143,6 +163,7 @@ class App:
                         migrate_uploaders |= name == 'uploader'
                 db.execute('UPDATE rooms SET history_id=lower(hex(randomblob(16))) WHERE history_id IS NULL')
                 db.execute('CREATE UNIQUE INDEX IF NOT EXISTS room_history ON rooms(history_id)')
+                db.execute('CREATE INDEX IF NOT EXISTS room_owner ON rooms(owner,expires)')
                 db.execute('UPDATE versions SET kind=(SELECT a.kind FROM assets a WHERE a.id=versions.asset) WHERE kind IS NULL')
                 assets.migrate_snippets(db)
                 if migrate_uploaders:
@@ -164,6 +185,7 @@ class App:
     def clean(self, db, now):
         db.execute('DELETE FROM rooms WHERE expires<=?', (now,))
         db.execute('DELETE FROM admins WHERE expires<=?', (now,))
+        db.execute('DELETE FROM account_sessions WHERE expires<=?', (now,))
 
     def sweeper(self):
         while True:
@@ -252,6 +274,8 @@ class App:
                 return self.recent_rooms(db, req, now)
             if path.startswith('/api/admin/'):
                 return self.admin(db,req,now)
+            if path.startswith('/api/account/'):
+                return self.account(db, req, now)
             match = re.fullmatch(r'/api/room/([0-9]{6})/(.+)',path)
             require(match,404,'Not found.')
             room, action = match.groups()
@@ -301,7 +325,7 @@ class App:
                     self.touch(db,room,now)
                 info = self.room(db,room,now)
                 people = [r[0] for r in db.execute('SELECT nick FROM members WHERE room=? AND seen>? ORDER BY nick',(room,now-PRESENCE))]
-                return {'room':dict(info),'nick':nick,'people':people,
+                return {'room':{key: info[key] for key in info.keys() if key != 'owner'},'nick':nick,'people':people,
                         'last':db.execute('SELECT coalesce(max(id),0) FROM messages WHERE room=?',(room,)).fetchone()[0]}
             if action == 'leave' and method == 'POST':
                 db.execute('DELETE FROM members WHERE token=?',(member['token'],))
@@ -335,8 +359,8 @@ class App:
                 return assets.share_conflicts(db, room, req.body(32768).get('items'))
             if action == 'upload-visibility' and method == 'GET':
                 return assets.changed_uploads(db, room, message_id(req.arg('after', '0')))
-            if action == 'hidden-uploads' or action.endswith('/visibility'):
-                return self.moderate_uploads(db, req, room, action, member['token'])
+            if action == 'hidden-uploads' or action.endswith(('/visibility', '/delete')):
+                return self.moderate_uploads(db, req, room, action, now, member['token'], nick)
             if action in ('search', 'message-search', 'room-search') and method == 'GET':
                 require(self.searches.acquire(blocking=False), 503, 'Other searches are running. Try again shortly.')
                 try:
@@ -394,18 +418,116 @@ class App:
         db.execute('UPDATE rooms SET expires=?+hours*3600 WHERE code=? AND close_at IS NULL',(now+PRESENCE,room))
 
     @staticmethod
-    def moderate_uploads(db, req, room, action, actor=None):
+    def moderate_uploads(db, req, room, action, now, actor=None, author='Admin'):
         if action == 'hidden-uploads' and req.method == 'GET':
             return assets.hidden_uploads(db, room, actor)
-        match = re.fullmatch(r'assets/([1-9][0-9]{0,18})/([1-9][0-9]{0,18})/visibility', action)
-        require(match and req.method == 'POST', 404, 'Upload action not found.')
+        match = re.fullmatch(r'assets/([1-9][0-9]{0,18})/([1-9][0-9]{0,18})/(visibility|delete)', action)
+        require(match, 404, 'Upload action not found.')
+        asset, num = message_id(match[1]), message_id(match[2])
+        if match[3] == 'delete' and req.method == 'DELETE':
+            return assets.delete_file(db, room, asset, num, req.arg('path'), actor, author, now)
+        require(match[3] == 'visibility' and req.method == 'POST', 404, 'Upload action not found.')
         hidden = req.body(128).get('hidden')
         require(type(hidden) is bool, 400, 'Choose whether to hide this upload.')
-        return assets.upload_visibility(db, room, message_id(match[1]), message_id(match[2]), hidden, actor)
+        return assets.upload_visibility(db, room, asset, num, hidden, actor)
+
+    def account_password(self, value, salt):
+        require(self.password_checks.acquire(blocking=False), 503, 'Sign-in is busy. Try again shortly.')
+        try:
+            return hashlib.scrypt(value.encode(), salt=salt, n=2**15, r=8, p=3, maxmem=64 * 1024**2)
+        finally:
+            self.password_checks.release()
+
+    def start_account_session(self, db, req, account, now):
+        token = secrets.token_urlsafe(32)
+        db.execute('DELETE FROM account_sessions WHERE token=?', (req.cookie('account'),))
+        db.execute('INSERT INTO account_sessions VALUES(?,?,?)',
+                   (token_hash(token), account, now + ACCOUNT_SESSION_LIFETIME))
+        self.set_cookie(req, 'account', token, '/api/account/', ACCOUNT_SESSION_LIFETIME)
+        return {'ok': True}
+
+    def account(self, db, req, now):
+        action = req.path.removeprefix('/api/account/')
+        if action in ('login', 'claim') and req.method == 'POST':
+            self.throttle(req, 'account-auth', 10)
+            data = req.body(8192)
+            password = data.get('password')
+            require(isinstance(password, str) and 12 <= len(password) <= 1024, 400,
+                    'Enter a password between 12 and 1,024 characters.')
+            if action == 'claim':
+                invite = data.get('invite')
+                require(isinstance(invite, str) and re.fullmatch(r'[A-Za-z0-9_-]{43}', invite),
+                        400, 'Invalid invitation link.')
+                digest = token_hash(invite)
+                pending = db.execute('SELECT id FROM accounts WHERE invite_hash=? AND invite_expires>? '
+                                     'AND password_hash IS NULL', (digest, now)).fetchone()
+                require(pending, 404, 'This invitation has expired or already been used.')
+                salt = secrets.token_bytes(16)
+                password_hash = self.account_password(password, salt)
+                db.execute('BEGIN IMMEDIATE')
+                claimed = db.execute('UPDATE accounts SET password_hash=?,salt=?,invite_hash=NULL,invite_expires=NULL '
+                                     'WHERE id=? AND invite_hash=? AND invite_expires>? AND password_hash IS NULL',
+                                     (password_hash, salt, pending['id'], digest, int(time.time())))
+                require(claimed.rowcount == 1, 404, 'This invitation has expired or already been used.')
+                return self.start_account_session(db, req, pending['id'], now)
+            account = db.execute('SELECT id,password_hash,salt FROM accounts WHERE username=?',
+                                 (username(data),)).fetchone()
+            salt = account['salt'] if account and account['salt'] else bytes(16)
+            expected = account['password_hash'] if account and account['password_hash'] else bytes(64)
+            valid = hmac.compare_digest(self.account_password(password, salt), expected)
+            require(valid and account and account['password_hash'], 401, 'Incorrect username or password.')
+            db.execute('BEGIN IMMEDIATE')
+            return self.start_account_session(db, req, account['id'], now)
+        db.execute('BEGIN' if req.method == 'GET' else 'BEGIN IMMEDIATE')
+        account = db.execute('SELECT a.id,a.username,a.room_limit FROM accounts a JOIN account_sessions s '
+                             'ON s.account=a.id WHERE s.token=? AND s.expires>?',
+                             (req.cookie('account'), now)).fetchone()
+        require(account, 401, 'Log in to your account.')
+        if action == 'logout' and req.method == 'POST':
+            db.execute('DELETE FROM account_sessions WHERE token=?', (req.cookie('account'),))
+            self.set_cookie(req, 'account', '', '/api/account/', 0)
+            return {'ok': True}
+        if action == 'rooms' and req.method == 'GET':
+            return {**dict(account), 'rooms': self.list_rooms(db, now, account['id'])}
+        return self.manage_rooms(db, req, now, action, account)
+
+    @staticmethod
+    def new_invitation(db, account_id, now):
+        invite = secrets.token_urlsafe(32)
+        expires = now + INVITE_LIFETIME
+        updated = db.execute('UPDATE accounts SET invite_hash=?,invite_expires=? '
+                             'WHERE id=? AND password_hash IS NULL', (token_hash(invite), expires, account_id))
+        require(updated.rowcount == 1, 404, 'Pending account not found.')
+        return {'invite': invite, 'expires': expires}
+
+    def manage_accounts(self, db, req, now, action):
+        if action == 'users' and req.method == 'GET':
+            return rows(db.execute(
+                'SELECT a.id,a.username,a.room_limit,a.invite_expires,a.password_hash IS NOT NULL AS active,'
+                '(SELECT count(*) FROM rooms r WHERE r.owner=a.id AND r.expires>?) AS rooms '
+                'FROM accounts a ORDER BY username', (now,)))
+        if action == 'users' and req.method == 'POST':
+            data = req.body(8192)
+            name, limit = username(data), room_limit(data)
+            result = db.execute('INSERT INTO accounts(username,room_limit) VALUES(?,?) ON CONFLICT(username) DO NOTHING',
+                                (name, limit))
+            require(result.rowcount == 1, 409, 'This username already exists.')
+            return {'username': name, **self.new_invitation(db, result.lastrowid, now)}
+        match = re.fullmatch(r'users/([1-9][0-9]{0,18})(/invite)?', action)
+        require(match, 404, 'Account not found.')
+        account = message_id(match[1])
+        if match[2] and req.method == 'POST':
+            return self.new_invitation(db, account, now)
+        if not match[2] and req.method == 'PATCH':
+            updated = db.execute('UPDATE accounts SET room_limit=? WHERE id=?', (room_limit(req.body(1024)), account))
+            require(updated.rowcount == 1, 404, 'Account not found.')
+            return {'ok': True}
+        raise Problem(404, 'Account action not found.')
 
     @staticmethod
     def messages(db,req,room,token):
         query = ('SELECT m.id,m.room,m.kind,m.author,m.body,m.lang,m.asset,m.num,m.created,m.attachments,a.name,v.kind AS asset_kind,'
+                 'coalesce(a.deleted_revision,0) AS deleted_revision,'
                  'coalesce(m.sender=?,0) AS mine,coalesce(v.hidden,0) AS upload_hidden FROM messages m '
                  'LEFT JOIN assets a ON a.id=m.asset LEFT JOIN versions v ON v.asset=m.asset AND v.num=m.num WHERE m.room=?')
         around = req.arg('around')
@@ -422,17 +544,23 @@ class App:
         for item in batch:
             if attachments := item.pop('attachments'):
                 item['attachments'] = App.chat_attachments(db, attachments)
-            if item.pop('upload_hidden'):
+            deleted = bool(item.pop('deleted_revision'))
+            if item.pop('upload_hidden') or deleted:
                 item['name'] = None
-                item['attachments'] = [{'asset': item['asset'], 'num': item['num'], 'hidden': True}]
+                item['attachments'] = [{'asset': item['asset'], 'num': item['num'],
+                                        'deleted' if deleted else 'hidden': True}]
         return batch
 
     @staticmethod
     def chat_attachments(db, packed):
         items = json.loads(packed) if packed else []
         for index, item in enumerate(items):
-            if db.execute('SELECT 1 FROM versions WHERE asset=? AND num=? AND hidden=1',
-                          (item['asset'], item['num'])).fetchone():
+            row = db.execute('SELECT a.deleted_revision, v.hidden FROM assets a '
+                             'LEFT JOIN versions v ON v.asset=a.id AND v.num=? WHERE a.id=?',
+                             (item['num'], item['asset'])).fetchone()
+            if row and row['deleted_revision']:
+                items[index] = {'asset': item['asset'], 'num': item['num'], 'deleted': True}
+            elif row and row['hidden']:
                 items[index] = {'asset': item['asset'], 'num': item['num'], 'hidden': True}
         return items
 
@@ -445,7 +573,7 @@ class App:
         hits = rows(db.execute(
             'SELECT m.id,m.author,m.created,m.body,a.name,m.attachments FROM messages m '
             'LEFT JOIN versions v ON v.asset=m.asset AND v.num=m.num '
-            'LEFT JOIN assets a ON a.id=m.asset AND coalesce(v.hidden,0)=0 WHERE m.room=? AND m.id<? AND ('
+            'LEFT JOIN assets a ON a.id=m.asset AND a.deleted_revision=0 AND coalesce(v.hidden,0)=0 WHERE m.room=? AND m.id<? AND ('
             'instr(fold_text(m.body),?)>0 OR instr(fold_text(m.author),?)>0 OR instr(fold_text(a.name),?)>0 OR '
             "EXISTS (SELECT 1 FROM json_each(m.attachments) item JOIN versions av "
             "ON av.asset=json_extract(item.value,'$.asset') AND av.num=json_extract(item.value,'$.num') AND av.hidden=0 "
@@ -454,7 +582,7 @@ class App:
         page = hits[:page_size]
         for hit in page:
             body = ' '.join(hit.pop('body').split())
-            names = [item['name'] for item in App.chat_attachments(db, hit.pop('attachments')) if not item.get('hidden')]
+            names = [item['name'] for item in App.chat_attachments(db, hit.pop('attachments')) if 'name' in item]
             if name := hit.pop('name'):
                 names.append(name)
             match = fold_text(body).find(term)
@@ -483,14 +611,31 @@ class App:
             db.execute('DELETE FROM admins WHERE token=?',(req.cookie('admin'),))
             self.set_cookie(req,'admin','','/api/admin/',0)
             return {'ok':True}
-        moderation = re.fullmatch(r'rooms/([0-9]{6})/(hidden-uploads|assets/[0-9]+/[0-9]+/visibility)', action)
+        if action == 'users' or action.startswith('users/'):
+            return self.manage_accounts(db, req, now, action)
+        return self.manage_rooms(db, req, now, action)
+
+    @staticmethod
+    def list_rooms(db, now, owner=None):
+        return rows(db.execute('SELECT r.*,(SELECT count(*) FROM members WHERE room=r.code AND seen>?) AS online '
+                               'FROM rooms r WHERE expires>? AND (? IS NULL OR r.owner=?) ORDER BY created DESC,code',
+                               (now - PRESENCE, now, owner, owner)))
+
+    def manage_rooms(self, db, req, now, action, account=None):
+        method = req.method
+        owner = account['id'] if account else None
+        moderation = re.fullmatch(r'rooms/([0-9]{6})/(hidden-uploads|assets/[0-9]+/[0-9]+/(?:visibility|delete))', action)
         if moderation:
-            self.room(db, moderation[1], now)
-            return self.moderate_uploads(db, req, moderation[1], moderation[2])
+            room = self.room(db, moderation[1], now)
+            require(owner is None or room['owner'] == owner, 404, 'Room not found.')
+            return self.moderate_uploads(db, req, moderation[1], moderation[2], now,
+                                         author=account['username'] if account else 'Admin')
         if action == 'rooms' and method == 'GET':
-            return rows(db.execute('SELECT r.*,(SELECT count(*) FROM members WHERE room=r.code AND seen>?) AS online '
-                                   'FROM rooms r WHERE expires>? ORDER BY created DESC,code',(now-PRESENCE,now)))
+            return self.list_rooms(db, now)
         if action == 'rooms' and method == 'POST':
+            if owner is not None:
+                used = db.execute('SELECT count(*) FROM rooms WHERE owner=? AND expires>?', (owner, now)).fetchone()[0]
+                require(used < account['room_limit'], 409, 'You have reached your active room limit.')
             data = req.body()
             name, hours = field(data,'title',80), retention(data)
             close_at = scheduled_close(data, now)
@@ -498,13 +643,14 @@ class App:
                 code = f'{secrets.randbelow(1000000):06}'
                 if not db.execute('SELECT 1 FROM rooms WHERE code=?',(code,)).fetchone():
                     break
-            db.execute('INSERT INTO rooms(code,title,hours,created,expires,close_at,history_id) VALUES(?,?,?,?,?,?,?)',
+            db.execute('INSERT INTO rooms(code,title,hours,created,expires,close_at,history_id,owner) VALUES(?,?,?,?,?,?,?,?)',
                        (code, name, hours, now, close_at if close_at is not None else now + hours * 3600,
-                        close_at, secrets.token_hex(16)))
+                        close_at, secrets.token_hex(16), owner))
             return {'code':code}
         match = re.fullmatch(r'rooms/(\d{6})',action)
         if match:
             room = self.room(db,match[1],now)
+            require(owner is None or room['owner'] == owner, 404, 'Room not found.')
             if method == 'GET':
                 return dict(room)
             if method == 'PATCH':
@@ -536,13 +682,16 @@ class App:
         require(match,404,'Asset not found.')
         asset, num, op = match.groups()
         if not op and req.method == 'GET':
-            obj = db.execute('SELECT * FROM assets WHERE id=? AND room=?',(asset,room)).fetchone()
+            obj = db.execute('SELECT id,room,name,kind FROM assets WHERE id=? AND room=? AND deleted_revision=0',
+                             (asset,room)).fetchone()
             require(obj,404,'Asset not found.')
             history = rows(db.execute("SELECT num,author,created,note,size,lang,kind,coalesce(uploader=?,0) AS mine, "
                                       "CASE WHEN kind='file' THEN (SELECT key FROM json_each(manifest) LIMIT 1) END AS filename "
                                       'FROM versions WHERE asset=? AND hidden=0 ORDER BY num DESC', (member['token'], asset)))
             require(history, 404, 'Asset not found.')
-            return {**dict(obj), 'kind': history[0]['kind'], 'history': history}
+            uploader = db.execute('SELECT uploader FROM versions WHERE asset=? ORDER BY num LIMIT 1', (asset,)).fetchone()[0]
+            return {**dict(obj), 'kind': history[0]['kind'], 'history': history,
+                    'can_delete': uploader == member['token']}
         row, manifest = assets.snapshot(db,room,asset,num)
         path = req.arg('path')
         if op == 'latex':
