@@ -69,7 +69,11 @@ input, textarea, select {
 textarea { resize: vertical; min-height: 4.2rem; max-height: 45vh; }
 input::placeholder, textarea::placeholder { color: #86949e; }
 select { width: auto; max-width: 50%; padding: .35rem 1.8rem .35rem .65rem; font-size: .875rem; appearance: none; background-image: linear-gradient(45deg, transparent 50%, var(--muted) 50%), linear-gradient(135deg, var(--muted) 50%, transparent 50%); background-size: 5px 5px; background-position: calc(100% - 14px) center, calc(100% - 9px) center; background-repeat: no-repeat; }
-:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+:focus { outline: none; }
+:root:not([data-pointer]) :focus-visible:not(.message) {
+  outline: 1px solid var(--focus-color, currentColor);
+  outline-offset: -2px;
+}
 .mono, pre, .eyebrow, .entry-code { font-family: var(--mono); }
 :is(pre, code, textarea.code-mode) { font-family: var(--code); font-variant-ligatures: common-ligatures contextual; }
 .muted, .empty { color: var(--muted); font-size: .875rem; }
@@ -185,8 +189,8 @@ body:has(#room-view:not([hidden])) .top { display: none; }
 .date-divider::before, .date-divider::after { content: ""; height: 1px; flex: 1; background: var(--line); }
 .message { min-width: 0; display: flex; gap: .5rem; align-items: flex-start; }
 .message.is-mine { justify-content: flex-end; }
-.message:focus .bubble, .message.context-match .bubble { outline: 2px solid #91f6cf; outline-offset: 2px; }
-.message:focus { outline: none; }
+.message.context-match .bubble { border-color: #779b8c; }
+:root:not([data-pointer]) .message:focus-visible .bubble { outline: 1px solid var(--focus-color, currentColor); outline-offset: -2px; }
 .avatar { display: grid; place-items: center; width: 1.8rem; height: 1.8rem; flex: none; margin-top: 1.2rem; color: #d0dbe0; background: #263139; border-radius: .54rem; font-size: .78rem; font-weight: 700; }
 .message-content { min-width: 0; max-width: 83%; }
 .message.is-mine .message-content { display: flex; flex-direction: column; align-items: flex-end; }
@@ -250,9 +254,7 @@ pre { background: #101619; border: 1px solid var(--line); color: #dae8ef; border
 .compose-column { position: relative; padding: .5rem var(--room-gutter) max(.55rem, env(safe-area-inset-bottom)); }
 #jump-latest { position: absolute; right: var(--room-gutter); bottom: calc(100% + .55rem); background: #22352f; color: var(--accent); border-color: #446d60; box-shadow: 0 4px 15px #0007; }
 .composer { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: end; gap: .35rem; padding: .3rem; border: 1px solid #47555e; border-radius: .75rem; background: #191f24; }
-.composer:focus-within { border-color: #5f9784; }
 .composer textarea { min-width: 0; min-height: 2.5rem; max-height: min(30dvh, 13rem); padding: .5rem .25rem; border: 0; border-radius: .35rem; background: transparent; line-height: 1.45; resize: none; field-sizing: content; }
-.composer textarea:focus-visible { outline: none; }
 .code-fields { grid-column: 1 / -1; display: flex; gap: .4rem; }
 .snippet-picker { position: relative; flex: 1; min-width: 0; }
 .snippet-picker input { font-size: .9rem; padding-block: .45rem; }
@@ -367,8 +369,8 @@ pre { background: #101619; border: 1px solid var(--line); color: #dae8ef; border
 .asset-sidebar { position: relative; min-height: 0; display: grid; grid-template-rows: auto minmax(0, 1fr); border-right: 1px solid var(--line); background: var(--panel); }
 #asset-sidebar-resize { position: absolute; z-index: 2; inset: 0 -.35rem 0 auto; width: .65rem; cursor: col-resize; touch-action: none; }
 #asset-sidebar-resize::before { position: absolute; content: ''; width: .19rem; height: 2rem; left: 50%; top: 50%; transform: translate(-50%, -50%); border-radius: 1rem; background: #607079; }
-#asset-sidebar-resize:is(:hover, :focus-visible), .resizing-sidebar #asset-sidebar-resize { background: #87f1ca28; outline: none; }
-#asset-sidebar-resize:is(:hover, :focus-visible)::before, .resizing-sidebar #asset-sidebar-resize::before { background: var(--accent); }
+#asset-sidebar-resize:hover, .resizing-sidebar #asset-sidebar-resize { background: #87f1ca28; }
+#asset-sidebar-resize:hover::before, .resizing-sidebar #asset-sidebar-resize::before { background: var(--accent); }
 .resizing-sidebar { cursor: col-resize; user-select: none; }
 .asset-sidebar-head { padding: .8rem .75rem .65rem; border-bottom: 1px solid var(--line); }
 .asset-sidebar-head h3 { margin: 0 0 .45rem; font-size: .94rem; }
@@ -469,22 +471,20 @@ pre { background: #101619; border: 1px solid var(--line); color: #dae8ef; border
 .editor-grid :is(pre, textarea) { position: absolute; inset: 0; width: 100%; height: 100%; min-height: 0; overflow: hidden scroll; scrollbar-gutter: stable; }
 .editor-grid:focus-within .editor-current .line-number { color: var(--accent); }
 .editor-backdrop { scrollbar-color: transparent transparent; pointer-events: none; }
-.editor-grid textarea { inset-inline-start: var(--source-gutter); width: calc(100% - var(--source-gutter)); resize: none; background: transparent; color: transparent; caret-color: var(--text); }
-.editor-grid textarea:focus-visible { outline: none; }
+.editor-grid textarea { --focus-color: var(--muted); inset-inline-start: var(--source-gutter); width: calc(100% - var(--source-gutter)); resize: none; background: transparent; color: transparent; caret-color: var(--text); }
 .editor-grid textarea::selection { background: #91f6cf44; color: transparent; }
 .editor-footer { position: sticky; bottom: 0; display: grid; grid-template-columns: minmax(0, 1fr) auto auto; align-items: center; gap: .45rem .75rem; padding: .45rem 1rem; border-top: 1px solid var(--line); background: var(--panel); }
 .editor-footer .error { grid-column: 1 / -1; }
 .editor-footer .error p { margin: 0; }
 .editor-note { min-width: 0; padding: .4rem .45rem; border: 0; background: transparent; font-size: .875rem; }
-.editor-note:focus-visible { outline-offset: 0; }
 .editor-position { padding: 0 .25rem; color: var(--muted); font: .75rem/1.4 var(--code); white-space: nowrap; }
 .editor-actions { display: flex; align-items: center; gap: .25rem; }
 .editor-actions select { max-width: 8rem; }
 .editor-actions :is(button, .button) { min-height: 2.15rem; padding: .3rem .6rem; white-space: nowrap; }
 @media (forced-colors: active) {
+  :root { --focus-color: Highlight; }
   .editor-backdrop .source-line, .editor-backdrop .source-line span:not(.line-number) { color: transparent; }
-  .editor-grid textarea { color: CanvasText; caret-color: CanvasText; }
-  .editor-grid textarea:focus-visible { outline: 1px solid Highlight; outline-offset: -1px; }
+  .editor-grid textarea { --focus-color: Highlight; color: CanvasText; caret-color: CanvasText; }
   .editor-grid textarea::selection { background: Highlight; color: HighlightText; }
 }
 @media (max-width: 580px) {
@@ -528,7 +528,6 @@ dialog .section-head { position: sticky; top: 0; background: var(--panel); }
 .invite-dialog { display: grid; gap: .85rem; }
 dialog:has(.invite-dialog) { width: min(33rem, calc(100% - 1.5rem)); }
 dialog:has(.invite-dialog) .section-head { min-height: 3.2rem; }
-dialog:has(.invite-dialog) :focus-visible { outline: 1px solid currentColor; outline-offset: -3px; }
 .invite-description, .invite-expiry { margin: 0; color: var(--muted); font-size: .88rem; }
 .invite-field { display: grid; gap: .35rem; min-width: 0; }
 .invite-field label { font-size: .8rem; }
@@ -544,6 +543,9 @@ dialog:has(.invite-dialog) :focus-visible { outline: 1px solid currentColor; out
 .invite-expiry time { color: var(--text); }
 .invite-next { justify-self: end; }
 .dialog-form .small-actions { margin-top: .5rem; }
+.account-access { display: flex; align-items: center; gap: .55rem; width: fit-content; }
+.account-access input { width: auto; margin: 0; accent-color: var(--accent); }
+.account-actions { margin-top: .85rem; padding-top: .85rem; border-top: 1px solid var(--line); }
 #notice { position: fixed; z-index: 2; bottom: 1rem; right: 1rem; max-width: min(30rem, calc(100% - 2rem)); color: var(--text); background: #263832; border: 1px solid #577a6c; border-radius: .65rem; box-shadow: 0 12px 38px #0007; padding: .75rem 1rem; overflow-wrap: anywhere; }
 #notice.is-error { background: #422a2e; border-color: #a46060; }
 .submit-progress { position: relative; overflow: hidden; }

@@ -20,6 +20,10 @@ const shortDay = new Intl.DateTimeFormat('en-GB', { dateStyle: 'long' });
 const roomHistoryKey = 'tempchat.recent-rooms';
 const roomHistoryLimit = 25;
 const validHistoryId = (id) => typeof id === 'string' && /^[0-9a-f]{32}$/.test(id);
+document.addEventListener('pointerdown', () => { document.documentElement.dataset.pointer = ''; }, true);
+document.addEventListener('keydown', (event) => {
+  if (event.key === 'Tab') delete document.documentElement.dataset.pointer;
+}, true);
 
 function roomHistory() {
   try {
@@ -1200,34 +1204,48 @@ function showAccountInvite(invite, returnFocus) {
   });
 }
 
+function showPasswordReset(reset, returnFocus) {
+  const address = new URL('/account', location.origin);
+  address.hash = 'reset=' + reset.reset;
+  showInvite('Password reset link', {
+    label: 'Password reset link',
+    address: address.href,
+    description: 'Share this link with the account holder. Setting a new password signs out all existing account sessions.',
+    expires: reset.expires,
+    returnFocus,
+  });
+}
+
 async function loadAccounts() {
   const accounts = await request(adminAPI + 'users');
   const cards = accounts.map((account) => {
     const card = element('article', '', 'admin-room');
     const detail = element('p', '', 'muted');
-    const status = account.active ? 'Active' : account.invite_expires * 1000 > Date.now() ? 'Invited' : 'Invitation expired';
+    const status = account.disabled ? 'Suspended' : account.active ? 'Active'
+      : account.invite_expires * 1000 > Date.now() ? 'Invited' : 'Needs invitation';
     detail.textContent = status + ' · ' + account.rooms + ' / ' + account.room_limit + ' active rooms';
-    const actions = element('div', '', 'small-actions');
-    actions.append(button('Edit room limit', () => editAccountLimit(account)));
-    if (!account.active) {
-      const id = 'renew-invite-' + account.id;
-      const renew = button('New invite link', async () => {
-        const invite = await request(adminAPI + 'users/' + account.id + '/invite', { method: 'POST' });
-        detail.textContent = 'Invited · ' + account.rooms + ' / ' + account.room_limit + ' active rooms';
-        showAccountInvite(invite, () => $(id));
-      });
-      renew.id = id;
-      actions.append(renew);
-    }
-    card.append(element('h3', account.username), detail, actions);
+    const manage = button('Manage', () => editAccount(account));
+    manage.id = 'manage-user-' + account.id;
+    manage.setAttribute('aria-label', 'Manage ' + account.username);
+    card.append(element('h3', account.username), detail, manage);
     return card;
   });
   $('account-list').replaceChildren(...(cards.length ? cards : [element('p', 'No users yet.', 'empty')]));
 }
 
-function editAccountLimit(account) {
-  const modal = present('Room limit for ' + account.username);
+function editAccount(account) {
+  const endpoint = adminAPI + 'users/' + account.id;
+  const returnFocus = () => $('manage-user-' + account.id);
+  const modal = present('Manage ' + account.username);
   const form = element('form', '', 'dialog-form');
+  const nameLabel = element('label', 'Username');
+  const name = element('input');
+  name.id = 'edit-account-username';
+  nameLabel.htmlFor = name.id;
+  name.required = true;
+  name.minLength = 3;
+  name.maxLength = 32;
+  name.value = account.username;
   const label = element('label', 'Active room limit');
   const limit = element('input');
   limit.type = 'number';
@@ -1237,15 +1255,49 @@ function editAccountLimit(account) {
   limit.value = account.room_limit;
   limit.id = 'edit-account-limit';
   label.htmlFor = limit.id;
+  const suspend = element('input');
+  suspend.type = 'checkbox';
+  suspend.checked = Boolean(account.disabled);
+  const access = element('label', '', 'account-access');
+  access.append(suspend, 'Suspend account');
   const save = element('button', 'Save', 'primary');
   save.type = 'submit';
-  form.append(label, limit, save);
-  modal.body.append(form);
-  limit.select();
+  form.append(nameLabel, name, label, limit, access, save);
+  const actions = element('div', '', 'small-actions account-actions');
+  if (!account.disabled) {
+    if (account.active) actions.append(button('Reset password', async () => {
+      const reset = await request(endpoint + '/reset-password', { method: 'POST' });
+      if (modal.el.open && modal.body.isConnected) showPasswordReset(reset, returnFocus);
+    }));
+    else actions.append(button('New invite link', async () => {
+      const invite = await request(endpoint + '/invite', { method: 'POST' });
+      if (modal.el.open && modal.body.isConnected) showAccountInvite(invite, returnFocus);
+      await loadAccounts();
+    }));
+  }
+  actions.append(button('Delete user', async () => {
+    const confirmed = await choose('Delete ' + account.username + '?',
+      'The account and its sessions will be removed. Its rooms will stay open under the main administrator.',
+      [['delete', 'Delete user', 'danger']]);
+    if (!confirmed) {
+      editAccount(account);
+      return;
+    }
+    await request(endpoint, { method: 'DELETE' });
+    await loadAccounts();
+    ($('account-list').querySelector('button') ?? $('invite-username')).focus();
+    notify('User deleted.');
+  }, 'danger'));
+  modal.body.append(form, actions);
+  name.focus();
   formAction(form, async () => {
-    await request(adminAPI + 'users/' + account.id, { method: 'PATCH', data: { room_limit: limit.valueAsNumber } });
+    await request(endpoint, { method: 'PATCH', data: {
+      username: name.value, room_limit: limit.valueAsNumber, disabled: suspend.checked,
+    } });
     modal.el.close();
     await loadAccounts();
+    returnFocus()?.focus();
+    notify('Account updated.');
   }, modal.error);
 }
 
@@ -1269,20 +1321,25 @@ formAction($('invite-form'), async () => {
   await loadAccounts();
 });
 
-let inviteToken = location.pathname === '/account' ? new URLSearchParams(location.hash.slice(1)).get('invite') : null;
+const accountParams = new URLSearchParams(location.pathname === '/account' ? location.hash.slice(1) : '');
+let accountLink = accountParams.has('reset') ? { action: 'reset-password', key: 'reset', token: accountParams.get('reset') }
+  : accountParams.has('invite') ? { action: 'claim', key: 'invite', token: accountParams.get('invite') } : null;
 const accountExpiry = closureFields('owned');
 $('owned-expiry').append(accountExpiry.node);
 
 function showAccountLogin(message = '') {
-  const claiming = inviteToken !== null;
+  const settingPassword = Boolean(accountLink);
+  const resetting = accountLink?.action === 'reset-password';
   view('account-login-view');
-  $('account-login-title').textContent = claiming ? 'Activate your account' : 'Log in';
-  $('account-login-submit').textContent = claiming ? 'Activate account' : 'Log in';
-  $('account-username-field').hidden = claiming;
-  $('account-username').required = !claiming;
-  $('account-password').autocomplete = claiming ? 'new-password' : 'current-password';
-  $('account-password').minLength = claiming ? 12 : 1;
-  $('account-password-hint').hidden = !claiming;
+  $('account-login-title').textContent = resetting ? 'Set a new password' : settingPassword ? 'Activate your account' : 'Log in';
+  $('account-login-submit').textContent = resetting ? 'Save password' : settingPassword ? 'Activate account' : 'Log in';
+  $('account-username-field').hidden = settingPassword;
+  $('account-username').required = !settingPassword;
+  $('account-password').autocomplete = settingPassword ? 'new-password' : 'current-password';
+  $('account-password').minLength = settingPassword ? 12 : 1;
+  $('account-password-hint').hidden = !settingPassword;
+  $('account-confirm-field').hidden = !resetting;
+  $('account-confirm-password').required = resetting;
   showError($('account-login-error'), message);
 }
 
@@ -1296,15 +1353,22 @@ async function loadOwnedRooms() {
 
 formAction($('account-login-form'), async () => {
   showError($('account-login-error'));
-  const claiming = inviteToken !== null;
+  const action = accountLink?.action ?? 'login';
   const data = { password: $('account-password').value };
-  if (claiming) data.invite = inviteToken;
+  if (accountLink) data[accountLink.key] = accountLink.token;
   else data.username = $('account-username').value;
-  await request(accountAPI + (claiming ? 'claim' : 'login'), { method: 'POST', data });
+  if (action === 'reset-password') data.confirm_password = $('account-confirm-password').value;
+  await request(accountAPI + action, { method: 'POST', data });
   $('account-login-form').reset();
-  if (claiming) {
-    inviteToken = null;
+  if (accountLink) {
+    accountLink = null;
     history.replaceState(null, '', '/account');
+  }
+  if (action === 'reset-password') {
+    showAccountLogin();
+    $('account-username').focus();
+    notify('Password updated. Log in with your new password.');
+    return;
   }
   await loadOwnedRooms();
 }, (message) => showError($('account-login-error'), message));
@@ -1330,7 +1394,7 @@ async function start() {
     return;
   }
   if (location.pathname === '/account') {
-    if (inviteToken !== null) showAccountLogin();
+    if (accountLink) showAccountLogin();
     else {
       try {
         await loadOwnedRooms();

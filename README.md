@@ -20,7 +20,7 @@ The hosted app requires a room invite. Run your own instance to create and manag
 | **Files and folders** | Search paths, browse a resizable file tree, download individual files or a folder as ZIP, and preview PDFs, Markdown, CSV, and TSV. |
 | **Versions** | Rename files or replace a file with a code snippet and vice versa. Edit code snippets and UTF-8 files in the browser, compare changes side by side or inline, and restore an earlier revision as a new version. |
 | **Room controls** | Room owners and administrators can close rooms immediately, after a period without participants, or at a scheduled date and time. Use **Invite** to share a room with guests. Uploaders and room managers can hide a version and restore it from **Assets → Hidden uploads**. |
-| **Accounts** | The main administrator adds users from **Administration → Users** and shares one-time activation links. Each user gets an adjustable limit on concurrent active rooms, with a default of three. |
+| **Accounts** | The main administrator adds, edits, suspends, and deletes users from **Administration → Users**. The panel issues one-time activation and password reset links. Each user gets an adjustable limit on concurrent active rooms, with a default of three. Deleting a user leaves their rooms under the main administrator. |
 | **Asset deletion** | The original uploader, room owner, or main administrator can delete an asset and its versions. Removing a single file inside a folder creates a new folder version. |
 | **LaTeX** | Compile a `.tex` project or LaTeX snippet to PDF with pdfLaTeX or XeLaTeX when the compiler is enabled. |
 

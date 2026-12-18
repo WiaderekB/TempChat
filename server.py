@@ -32,6 +32,7 @@ CHAT_SEARCH_PAGE = 25
 ROOM_HISTORY_LIMIT = 25
 DEFAULT_ROOM_LIMIT = 3
 INVITE_LIFETIME = 48 * 3600
+RESET_LIFETIME = 3600
 ACCOUNT_SESSION_LIFETIME = 7 * 86400
 STATIC = {'/': 'index.html', '/admin': 'index.html', '/app.js': 'app.js',
           '/account': 'index.html',
@@ -148,6 +149,7 @@ class App:
                     ('rooms', 'history_id', 'TEXT'),
                     ('rooms', 'upload_revision', 'INTEGER NOT NULL DEFAULT 0'),
                     ('rooms', 'owner', 'INTEGER REFERENCES accounts ON DELETE SET NULL'),
+                    ('accounts', 'disabled', 'INTEGER NOT NULL DEFAULT 0'),
                     ('assets', 'deleted_revision', 'INTEGER NOT NULL DEFAULT 0'),
                     ('messages', 'sender', 'TEXT'),
                     ('messages', 'attachments', 'TEXT'),
@@ -446,41 +448,58 @@ class App:
         self.set_cookie(req, 'account', token, '/api/account/', ACCOUNT_SESSION_LIFETIME)
         return {'ok': True}
 
+    def redeem_account_link(self, db, req, now, action, data, password):
+        reset = action == 'reset-password'
+        name = 'reset' if reset else 'invite'
+        token = data.get(name)
+        require(isinstance(token, str) and re.fullmatch(r'[A-Za-z0-9_-]{43}', token),
+                400, 'Invalid password reset link.' if reset else 'Invalid invitation link.')
+        if reset:
+            require(password == data.get('confirm_password'), 400, 'The passwords must match.')
+        digest = token_hash(token)
+        condition = 'password_hash IS NOT NULL' if reset else 'password_hash IS NULL'
+        match = f'invite_hash=? AND invite_expires>? AND disabled=0 AND {condition}'
+        error = ('This password reset link has expired or already been used.' if reset
+                 else 'This invitation has expired or already been used.')
+        pending = db.execute(f'SELECT id FROM accounts WHERE {match}', (digest, now)).fetchone()
+        require(pending, 404, error)
+        salt = secrets.token_bytes(16)
+        password_hash = self.account_password(password, salt)
+        db.execute('BEGIN IMMEDIATE')
+        claimed = db.execute('UPDATE accounts SET password_hash=?,salt=?,invite_hash=NULL,invite_expires=NULL '
+                             f'WHERE id=? AND {match}',
+                             (password_hash, salt, pending['id'], digest, int(time.time())))
+        require(claimed.rowcount == 1, 404, error)
+        if reset:
+            db.execute('DELETE FROM account_sessions WHERE account=?', (pending['id'],))
+            return {'ok': True}
+        return self.start_account_session(db, req, pending['id'], now)
+
     def account(self, db, req, now):
         action = req.path.removeprefix('/api/account/')
-        if action in ('login', 'claim') and req.method == 'POST':
+        if action in ('login', 'claim', 'reset-password') and req.method == 'POST':
             self.throttle(req, 'account-auth', 10)
             data = req.body(8192)
             password = data.get('password')
             require(isinstance(password, str) and 12 <= len(password) <= 1024, 400,
                     'Enter a password between 12 and 1,024 characters.')
-            if action == 'claim':
-                invite = data.get('invite')
-                require(isinstance(invite, str) and re.fullmatch(r'[A-Za-z0-9_-]{43}', invite),
-                        400, 'Invalid invitation link.')
-                digest = token_hash(invite)
-                pending = db.execute('SELECT id FROM accounts WHERE invite_hash=? AND invite_expires>? '
-                                     'AND password_hash IS NULL', (digest, now)).fetchone()
-                require(pending, 404, 'This invitation has expired or already been used.')
-                salt = secrets.token_bytes(16)
-                password_hash = self.account_password(password, salt)
-                db.execute('BEGIN IMMEDIATE')
-                claimed = db.execute('UPDATE accounts SET password_hash=?,salt=?,invite_hash=NULL,invite_expires=NULL '
-                                     'WHERE id=? AND invite_hash=? AND invite_expires>? AND password_hash IS NULL',
-                                     (password_hash, salt, pending['id'], digest, int(time.time())))
-                require(claimed.rowcount == 1, 404, 'This invitation has expired or already been used.')
-                return self.start_account_session(db, req, pending['id'], now)
+            if action != 'login':
+                return self.redeem_account_link(db, req, now, action, data, password)
+            name = username(data)
             account = db.execute('SELECT id,password_hash,salt FROM accounts WHERE username=?',
-                                 (username(data),)).fetchone()
+                                 (name,)).fetchone()
             salt = account['salt'] if account and account['salt'] else bytes(16)
             expected = account['password_hash'] if account and account['password_hash'] else bytes(64)
             valid = hmac.compare_digest(self.account_password(password, salt), expected)
             require(valid and account and account['password_hash'], 401, 'Incorrect username or password.')
             db.execute('BEGIN IMMEDIATE')
+            current = db.execute('SELECT 1 FROM accounts WHERE id=? AND username=? AND password_hash=? '
+                                 'AND salt=? AND disabled=0', (account['id'], name, expected, salt)).fetchone()
+            require(current, 401, 'Incorrect username or password.')
             return self.start_account_session(db, req, account['id'], now)
         db.execute('BEGIN' if req.method == 'GET' else 'BEGIN IMMEDIATE')
         account = db.execute('SELECT a.id,a.username,a.room_limit FROM accounts a JOIN account_sessions s '
-                             'ON s.account=a.id WHERE s.token=? AND s.expires>?',
+                             'ON s.account=a.id WHERE s.token=? AND s.expires>? AND a.disabled=0',
                              (req.cookie('account'), now)).fetchone()
         require(account, 401, 'Log in to your account.')
         if action == 'logout' and req.method == 'POST':
@@ -492,37 +511,62 @@ class App:
         return self.manage_rooms(db, req, now, action, account)
 
     @staticmethod
-    def new_invitation(db, account_id, now):
-        invite = secrets.token_urlsafe(32)
-        expires = now + INVITE_LIFETIME
+    def new_account_link(db, account_id, now, reset=False):
+        token = secrets.token_urlsafe(32)
+        expires = now + (RESET_LIFETIME if reset else INVITE_LIFETIME)
+        condition = 'password_hash IS NOT NULL' if reset else 'password_hash IS NULL'
         updated = db.execute('UPDATE accounts SET invite_hash=?,invite_expires=? '
-                             'WHERE id=? AND password_hash IS NULL', (token_hash(invite), expires, account_id))
-        require(updated.rowcount == 1, 404, 'Pending account not found.')
-        return {'invite': invite, 'expires': expires}
+                             f'WHERE id=? AND disabled=0 AND {condition}', (token_hash(token), expires, account_id))
+        require(updated.rowcount == 1, 404, 'Active account not found.' if reset else 'Pending account not found.')
+        return {'reset' if reset else 'invite': token, 'expires': expires}
 
     def manage_accounts(self, db, req, now, action):
         if action == 'users' and req.method == 'GET':
             return rows(db.execute(
-                'SELECT a.id,a.username,a.room_limit,a.invite_expires,a.password_hash IS NOT NULL AS active,'
+                'SELECT a.id,a.username,a.room_limit,a.invite_expires,a.disabled,a.password_hash IS NOT NULL AS active,'
                 '(SELECT count(*) FROM rooms r WHERE r.owner=a.id AND r.expires>?) AS rooms '
                 'FROM accounts a ORDER BY username', (now,)))
         if action == 'users' and req.method == 'POST':
             data = req.body(8192)
             name, limit = username(data), room_limit(data)
-            result = db.execute('INSERT INTO accounts(username,room_limit) VALUES(?,?) ON CONFLICT(username) DO NOTHING',
-                                (name, limit))
-            require(result.rowcount == 1, 409, 'This username already exists.')
-            return {'username': name, **self.new_invitation(db, result.lastrowid, now)}
-        match = re.fullmatch(r'users/([1-9][0-9]{0,18})(/invite)?', action)
+            require(not db.execute('SELECT 1 FROM accounts WHERE username=?', (name,)).fetchone(),
+                    409, 'This username already exists.')
+            # Keep account URLs stable after deletion and stay within the browser's safe integer range.
+            while True:
+                account = 2**52 + secrets.randbits(52)
+                if not db.execute('SELECT 1 FROM accounts WHERE id=?', (account,)).fetchone():
+                    break
+            db.execute('INSERT INTO accounts(id,username,room_limit) VALUES(?,?,?)', (account, name, limit))
+            return {'id': account, 'username': name, **self.new_account_link(db, account, now)}
+        match = re.fullmatch(r'users/([1-9][0-9]{0,18})(?:/(invite|reset-password))?', action)
         require(match, 404, 'Account not found.')
         account = message_id(match[1])
         if match[2] and req.method == 'POST':
-            return self.new_invitation(db, account, now)
+            return self.new_account_link(db, account, now, reset=match[2] == 'reset-password')
         if not match[2] and req.method == 'PATCH':
-            updated = db.execute('UPDATE accounts SET room_limit=? WHERE id=?', (room_limit(req.body(1024)), account))
-            require(updated.rowcount == 1, 404, 'Account not found.')
+            return self.update_account(db, account, req.body(1024))
+        if not match[2] and req.method == 'DELETE':
+            removed = db.execute('DELETE FROM accounts WHERE id=?', (account,))
+            require(removed.rowcount == 1, 404, 'Account not found.')
             return {'ok': True}
         raise Problem(404, 'Account action not found.')
+
+    @staticmethod
+    def update_account(db, account, data):
+        existing = db.execute('SELECT username,room_limit,disabled FROM accounts WHERE id=?', (account,)).fetchone()
+        require(existing, 404, 'Account not found.')
+        require(data and data.keys() <= {'username', 'room_limit', 'disabled'}, 400, 'Invalid account settings.')
+        name = username(data) if 'username' in data else existing['username']
+        limit = room_limit(data) if 'room_limit' in data else existing['room_limit']
+        disabled = data.get('disabled', bool(existing['disabled']))
+        require(type(disabled) is bool, 400, 'Choose whether to suspend the account.')
+        require(not db.execute('SELECT 1 FROM accounts WHERE username=? AND id<>?', (name, account)).fetchone(),
+                409, 'This username already exists.')
+        db.execute('UPDATE accounts SET username=?,room_limit=?,disabled=? WHERE id=?', (name, limit, disabled, account))
+        if disabled:
+            db.execute('UPDATE accounts SET invite_hash=NULL,invite_expires=NULL WHERE id=?', (account,))
+            db.execute('DELETE FROM account_sessions WHERE account=?', (account,))
+        return {'ok': True}
 
     @staticmethod
     def messages(db,req,room,token):

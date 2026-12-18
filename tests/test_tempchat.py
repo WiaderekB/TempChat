@@ -109,7 +109,8 @@ class TempChatTest(unittest.TestCase):
         self.call(self.ala, 401, 'POST', '/api/admin/users', {'username': 'alex'})
         self.call(self.admin, 200, 'POST', '/api/admin/login', {'password': PASSWORD})
         invite = self.call(self.admin, 200, 'POST', '/api/admin/users', {'username': 'Alex'})
-        newer = self.call(self.admin, 200, 'POST', '/api/admin/users/1/invite')
+        endpoint = f'/api/admin/users/{invite["id"]}'
+        newer = self.call(self.admin, 200, 'POST', endpoint + '/invite')
         self.call(self.admin, 409, 'POST', '/api/admin/users', {'username': 'alex'})
         self.call(self.ala, 404, 'POST', '/api/account/claim', {'invite': invite['invite'], 'password': PASSWORD})
         self.call(self.ala, 200, 'POST', '/api/account/claim', {'invite': newer['invite'], 'password': PASSWORD})
@@ -122,7 +123,65 @@ class TempChatTest(unittest.TestCase):
         self.call(self.ala, 401, 'POST', '/api/account/login', {'username': 'alex', 'password': 'wrong password'})
         self.call(self.ala, 200, 'POST', '/api/account/login', {'username': 'Alex', 'password': PASSWORD})
         self.assertEqual(self.call(self.ala, 200, 'GET', '/api/account/rooms')['username'], 'alex')
-        self.call(self.admin, 404, 'POST', '/api/admin/users/1/invite')
+        self.call(self.admin, 404, 'POST', endpoint + '/invite')
+
+    def test_password_reset_requires_confirmation_is_single_use_and_revokes_sessions(self):
+        self.call(self.admin, 200, 'POST', '/api/admin/login', {'password': PASSWORD})
+        invite = self.call(self.admin, 200, 'POST', '/api/admin/users', {'username': 'reset-me'})
+        endpoint = f'/api/admin/users/{invite["id"]}/reset-password'
+        self.call(self.ala, 200, 'POST', '/api/account/claim', {'invite': invite['invite'], 'password': PASSWORD})
+        self.call(self.ola, 200, 'POST', '/api/account/login', {'username': 'reset-me', 'password': PASSWORD})
+        self.call(self.ala, 401, 'POST', endpoint)
+        old_link = self.call(self.admin, 200, 'POST', endpoint)
+        new_link = self.call(self.admin, 200, 'POST', endpoint)
+        self.call(self.ola, 200, 'GET', '/api/account/rooms')
+        reset_url = '/api/account/reset-password'
+        new_password = 'new account password'
+        body = {'password': new_password, 'confirm_password': new_password}
+        anonymous = Client(self.app)
+        self.call(anonymous, 404, 'POST', reset_url, {**body, 'reset': old_link['reset']})
+        self.call(anonymous, 404, 'POST', '/api/account/claim', {'password': new_password, 'invite': new_link['reset']})
+        self.call(anonymous, 400, 'POST', reset_url, {
+            **body, 'confirm_password': 'mismatched password', 'reset': new_link['reset'],
+        })
+        self.call(anonymous, 200, 'POST', reset_url, {**body, 'reset': new_link['reset']})
+        self.call(anonymous, 404, 'POST', reset_url, {**body, 'reset': new_link['reset']})
+        for client in (self.ala, self.ola, anonymous):
+            self.call(client, 401, 'GET', '/api/account/rooms')
+        self.call(anonymous, 401, 'POST', '/api/account/login', {'username': 'reset-me', 'password': PASSWORD})
+        self.call(anonymous, 200, 'POST', '/api/account/login', {'username': 'reset-me', 'password': new_password})
+
+    def test_admin_can_rename_suspend_restore_and_delete_an_account_without_closing_its_rooms(self):
+        self.call(self.admin, 200, 'POST', '/api/admin/login', {'password': PASSWORD})
+        invite = self.call(self.admin, 200, 'POST', '/api/admin/users', {'username': 'host'})
+        endpoint = f'/api/admin/users/{invite["id"]}'
+        self.call(self.ala, 200, 'POST', '/api/account/claim', {'invite': invite['invite'], 'password': PASSWORD})
+        room = self.call(self.ala, 200, 'POST', '/api/account/rooms', {'title': 'Keep this room'})
+        self.call(self.ala, 401, 'DELETE', endpoint)
+        self.call(self.admin, 200, 'POST', '/api/admin/users', {'username': 'taken'})
+        self.call(self.admin, 409, 'PATCH', endpoint, {'username': 'Taken'})
+        self.call(self.admin, 200, 'PATCH', endpoint, {'username': 'new-host', 'room_limit': 2})
+        self.assertEqual(self.call(self.ala, 200, 'GET', '/api/account/rooms')['username'], 'new-host')
+        reset = self.call(self.admin, 200, 'POST', endpoint + '/reset-password')
+        self.call(self.admin, 200, 'PATCH', endpoint, {'disabled': True})
+        self.call(self.ala, 401, 'GET', '/api/account/rooms')
+        login = {'username': 'new-host', 'password': PASSWORD}
+        self.call(self.ala, 401, 'POST', '/api/account/login', login)
+        self.call(self.admin, 404, 'POST', endpoint + '/reset-password')
+        self.call(self.admin, 200, 'PATCH', endpoint, {'disabled': False})
+        self.call(self.ala, 404, 'POST', '/api/account/reset-password', {
+            'reset': reset['reset'], 'password': PASSWORD, 'confirm_password': PASSWORD,
+        })
+        self.call(self.ala, 200, 'POST', '/api/account/login', login)
+        self.call(self.admin, 200, 'DELETE', endpoint)
+        self.call(self.ala, 401, 'GET', '/api/account/rooms')
+        self.call(self.ala, 401, 'POST', '/api/account/login', login)
+        kept = self.call(self.admin, 200, 'GET', f'/api/admin/rooms/{room["code"]}')
+        self.assertEqual(kept['title'], 'Keep this room')
+        self.assertIsNone(kept['owner'])
+        recreated = self.call(self.admin, 200, 'POST', '/api/admin/users', {'username': 'new-host'})
+        self.assertNotEqual(recreated['id'], invite['id'])
+        self.call(self.admin, 404, 'DELETE', endpoint)
 
     def test_room_quota_is_atomic_and_owners_can_only_manage_their_rooms(self):
         self.room()
@@ -143,7 +202,7 @@ class TempChatTest(unittest.TestCase):
         self.assertEqual(self.call(self.ala, 200, 'GET', '/api/account/rooms')['rooms'][0]['title'], 'Renamed')
         self.call(self.ala, 200, 'DELETE', own_room)
         self.call(self.ala, 200, 'POST', '/api/account/rooms', {'title': 'Replacement room'})
-        self.call(self.admin, 200, 'PATCH', '/api/admin/users/1', {'room_limit': 0})
+        self.call(self.admin, 200, 'PATCH', f'/api/admin/users/{invitation["id"]}', {'room_limit': 0})
         self.assertEqual(self.call(self.ala, 200, 'GET', '/api/account/rooms')['room_limit'], 0)
         self.assertEqual(len(self.call(self.admin, 200, 'GET', '/api/admin/rooms')), 2)
 

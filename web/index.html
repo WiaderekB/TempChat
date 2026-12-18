@@ -257,6 +257,10 @@
         </div>
         <label for="account-password">Password</label>
         <input type="password" id="account-password" name="password" autocomplete="current-password" maxlength="1024" required>
+        <div id="account-confirm-field" hidden>
+          <label for="account-confirm-password">Confirm password</label>
+          <input type="password" id="account-confirm-password" name="confirm-password" autocomplete="new-password" maxlength="1024">
+        </div>
         <p id="account-password-hint" class="muted" hidden>Use at least 12 characters.</p>
         <p id="account-login-error" class="error" role="alert" hidden></p>
         <button id="account-login-submit" type="submit" class="primary">Log in</button>

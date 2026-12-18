@@ -2,7 +2,7 @@ PRAGMA auto_vacuum=FULL;
 CREATE TABLE IF NOT EXISTS accounts(
  id INTEGER PRIMARY KEY, username TEXT NOT NULL UNIQUE,
  room_limit INTEGER NOT NULL, password_hash BLOB, salt BLOB,
- invite_hash TEXT UNIQUE, invite_expires INTEGER
+ invite_hash TEXT UNIQUE, invite_expires INTEGER, disabled INTEGER NOT NULL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS account_sessions(
  token TEXT PRIMARY KEY, account INTEGER NOT NULL REFERENCES accounts ON DELETE CASCADE,
