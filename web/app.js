@@ -1,9 +1,5 @@
 import { $, element, button, link, request, run, formAction, notify, showError, present, choose,
   copyText, dateTime, codeBlock, selectLanguage, snippetPicker, iconControl, formatBytes, glyph } from './ui.js';
-import { resources, uploadPickers, assetCover, attachmentSize, limitAttachments,
-  resolveShareConflicts, shareAttachments, readDrop } from './files.js';
-import { markdownHtml } from './markdown.mjs';
-import { roomSearch } from './room-search.js';
 
 const viewIds = ['join-view', 'room-view', 'login-view', 'admin-view', 'account-login-view', 'account-view'];
 const roomLink = (code) => '/r/' + code;
@@ -231,7 +227,12 @@ formAction($('join-form'), async () => {
   else location.assign(roomLink(code) + location.hash);
 }, (message) => showError($('join-error'), message));
 
-function activateRoom(code, initial) {
+async function activateRoom(code, initial) {
+  const [files, { markdownHtml }, { roomSearch }] = await Promise.all([
+    import('./files.js'), import('./markdown.mjs'), import('./room-search.js'),
+  ]);
+  const { resources, uploadPickers, assetCover, attachmentSize, limitAttachments,
+    resolveShareConflicts, shareAttachments, readDrop } = files;
   rememberRoom(initial.room.history_id);
   view('room-view');
   const base = roomAPI(code);
@@ -279,11 +280,12 @@ function activateRoom(code, initial) {
   let sendingAttachments = false;
   let last = 0;
   let first = 0;
-  let catalogAt = null;
+  let catalogRevision = null;
   let uploadRevision = initial.room.upload_revision;
   let timer;
   let alive = true;
   let polling = false;
+  let refreshPending = false;
   let savedScroll = 0;
   let followLatest = true;
   let currentScreen;
@@ -703,13 +705,13 @@ function activateRoom(code, initial) {
   });
   latest.addEventListener('click', scrollToLatest);
 
-  async function sync() {
+  async function sync(initialState) {
     if (!alive || polling) return;
     polling = true;
-    if (!document.hidden && Date.now() >= nextManagementCheck) void checkManagement();
+    if (initialState || (!document.hidden && Date.now() >= nextManagementCheck)) void checkManagement();
     let nextDelay = document.hidden ? 15000 : 1800;
     try {
-      const data = await request(base + 'state');
+      const data = initialState ?? await request(base + 'state');
       if (!alive) return;
       state(data);
       connected(true);
@@ -733,12 +735,12 @@ function activateRoom(code, initial) {
         }
         assets.refreshVisibility(changes);
       }
-      if (data.last !== catalogAt || visibilityChanged) {
+      if (data.room.catalog_revision !== catalogRevision || visibilityChanged) {
         const catalog = await request(base + 'catalog');
         if (!alive) return;
         assets.render(catalog);
         picker.update([...catalog.codes, ...catalog.files.filter(({ kind }) => kind === 'file')]);
-        catalogAt = data.last;
+        catalogRevision = data.room.catalog_revision;
         uploadRevision = data.room.upload_revision;
       }
     } catch (error) {
@@ -753,12 +755,17 @@ function activateRoom(code, initial) {
       }
     } finally {
       polling = false;
-      if (alive) timer = setTimeout(sync, nextDelay);
+      if (alive) timer = setTimeout(sync, refreshPending ? 0 : nextDelay);
+      refreshPending = false;
     }
   }
 
   function refreshSoon() {
-    if (!alive || polling) return;
+    if (!alive) return;
+    if (polling) {
+      refreshPending = true;
+      return;
+    }
     clearTimeout(timer);
     void sync();
   }
@@ -1002,14 +1009,11 @@ function activateRoom(code, initial) {
       if (!event.repeat) search.open();
     }
   });
-  state(initial);
-  connected(true);
   assets.render();
+  void sync(initial);
   showScreen();
   navResize.observe(nav);
   for (const tab of roomTabs) navResize.observe(tab);
-  void checkManagement();
-  refreshSoon();
 }
 
 async function closeRoom(code, endpoint = adminRoomAPI(code)) {
@@ -1412,7 +1416,7 @@ async function start() {
   }
   const code = room[1];
   try {
-    activateRoom(code, await request(roomAPI(code) + 'state'));
+    await activateRoom(code, await request(roomAPI(code) + 'state'));
   } catch (error) {
     showJoin(code, error.status === 401 ? '' : error.message);
   }

@@ -1,4 +1,5 @@
 import base64
+import gzip
 import io
 import json
 import sqlite3
@@ -15,7 +16,7 @@ from urllib.parse import urlsplit
 from wsgiref.util import setup_testing_defaults
 
 import assets
-from server import App
+from server import App, STATIC_PREFIX, load_web
 
 ORIGIN = 'https://rooms.example.test'
 PASSWORD = 'testowe hasło 24 '
@@ -44,7 +45,7 @@ class Client:
         self.app = app
         self.cookies = {}
 
-    def call(self, method, path, data=None, origin=ORIGIN):
+    def call(self, method, path, data=None, origin=ORIGIN, accept_encoding=''):
         if isinstance(data, bytes):
             payload = data
         else:
@@ -54,6 +55,7 @@ class Client:
         env = {}
         setup_testing_defaults(env)
         env.update(REQUEST_METHOD=method, PATH_INFO=target.path, QUERY_STRING=target.query,
+                   HTTP_ACCEPT_ENCODING=accept_encoding,
                    CONTENT_LENGTH=str(len(payload)), HTTP_COOKIE=cookie, HTTP_ORIGIN=origin, HTTP_X_TEMPCHAT='1')
         env['wsgi.input'] = io.BytesIO(payload)
         result = {}
@@ -68,6 +70,10 @@ class Client:
             if hasattr(response, 'close'):
                 response.close()
         headers = result['headers']
+        if headers.get('Content-Encoding') == 'gzip':
+            if len(body) != int(headers['Content-Length']):
+                raise AssertionError('Compressed body has an incorrect Content-Length')
+            body = gzip.decompress(body)
         if headers.get('Set-Cookie'):
             jar = SimpleCookie(headers['Set-Cookie'])
             for name, item in jar.items():
@@ -331,6 +337,97 @@ class TempChatTest(unittest.TestCase):
                 self.assertTrue(self.call(self.ala, 200, 'GET', path))
         self.assertIn(b'<html lang="en">', self.call(self.ala, 200, 'GET', '/'))
         self.assertEqual(self.call(self.ala, 200, 'GET', '/api/health'), {'ok': True})
+
+    def test_only_versioned_static_assets_are_cacheable(self):
+        for path in ('/', '/admin', '/account', '/r/001234'):
+            status, html, headers = self.ala.call('GET', path, accept_encoding='gzip, br')
+            self.assertEqual(status, 200)
+            self.assertEqual(headers['Cache-Control'], 'no-store')
+            self.assertEqual(headers['Content-Encoding'], 'gzip')
+            for name in ('app.js', 'ui.js', 'style.css'):
+                self.assertIn(f'"{STATIC_PREFIX}/{name}"'.encode(), html)
+        for path in ('/app.js', '/style.css', '/vendor/markdown-it.mjs', '/vendor/pdfjs/pdf.worker.min.mjs'):
+            _, original, headers = self.ala.call('GET', path)
+            self.assertEqual(headers['Cache-Control'], 'no-store')
+            status, body, headers = self.ala.call('GET', STATIC_PREFIX + path, accept_encoding='br, GZip; q=0.8')
+            self.assertEqual((status, body), (200, original))
+            self.assertEqual(headers['Vary'], 'Accept-Encoding')
+            self.assertIn('immutable', headers['Cache-Control'])
+            self.assertEqual(headers['Content-Encoding'], 'gzip')
+            self.assertLess(int(headers['Content-Length']), len(body))
+        for path in ('/app.js', '/vendor/fonts/FiraCode-Regular.woff2'):
+            _, body, headers = self.ala.call('GET', STATIC_PREFIX + path, accept_encoding='gzip;q=0, br')
+            self.assertNotIn('Content-Encoding', headers)
+            self.assertEqual(body, self.call(self.ala, 200, 'GET', path))
+        status, _, headers = self.ala.call('GET', STATIC_PREFIX + '/api/health')
+        self.assertEqual((status, headers['Cache-Control']), (404, 'no-store'))
+
+    def test_static_urls_change_when_a_dependency_changes(self):
+        with patch('server.STATIC', {'/': 'index.html', '/ui.js': 'ui.js'}):
+            root = Path(self.directory)
+            (root / 'index.html').write_text('<script src="/static/ui.js"></script>')
+            (root / 'ui.js').write_text('one')
+            first, _ = load_web(root)
+            self.assertEqual(load_web(root)[0], first)
+            (root / 'ui.js').write_text('two')
+            second, files = load_web(root)
+            self.assertNotEqual(second, first)
+            self.assertIn(second.encode(), files['index.html'][1])
+
+    def test_gzip_for_large_room_data_keeps_private_responses_out_of_cache(self):
+        base = self.room()
+        text = 'Test ąęść\n' * 500
+        self.call(self.ala, 200, 'POST', base + 'messages', {'kind': 'text', 'body': text})
+        saved = self.save(make_packet('sample.txt', 'file', {'sample.txt': text.encode()}))
+        asset = base + f'assets/{saved["asset"]}/1/'
+        for path in (base + 'messages', asset + 'preview', asset + 'edit'):
+            status, body, headers = self.ala.call('GET', path, accept_encoding='gzip')
+            self.assertEqual(status, 200)
+            self.assertEqual(body, self.call(self.ala, 200, 'GET', path))
+            self.assertEqual(headers['Content-Encoding'], 'gzip')
+            self.assertEqual(headers['Cache-Control'], 'no-store')
+            self.assertEqual(headers['Vary'], 'Accept-Encoding')
+        for path in (base + 'state', asset + 'download'):
+            _, _, headers = self.ala.call('GET', path, accept_encoding='gzip')
+            self.assertNotIn('Content-Encoding', headers)
+            self.assertEqual(headers['Cache-Control'], 'no-store')
+        status, _, headers = self.ola.call('GET', base + 'messages', accept_encoding='gzip')
+        self.assertEqual((status, headers['Cache-Control']), (401, 'no-store'))
+
+    def test_fresh_presence_poll_does_not_need_a_writer(self):
+        with patch('server.time.time', return_value=1_800_000_000) as clock:
+            base = self.room()
+            with closing(self.app.connect()) as writer, closing(self.app.connect()) as reader:
+                writer.execute('BEGIN IMMEDIATE')
+                reader.execute('PRAGMA busy_timeout=0')
+                with patch.object(self.app, 'connect', return_value=reader):
+                    state = self.call(self.ala, 200, 'GET', base + 'state')
+                self.assertEqual(state['people'], ['Ala'])
+            clock.return_value += 16
+            updated = self.call(self.ala, 200, 'GET', base + 'state')
+            self.assertEqual(updated['room']['expires'], state['room']['expires'] + 16)
+
+    def test_catalog_revision_tracks_new_links_and_versions_but_not_ordinary_chat(self):
+        base = self.room()
+
+        def revision():
+            return self.call(self.ala, 200, 'GET', base + 'state')['room']['catalog_revision']
+
+        initial = revision()
+        self.call(self.ala, 200, 'POST', base + 'messages', {'kind': 'text', 'body': 'Hello!'})
+        self.assertEqual(revision(), initial)
+        message = {'kind': 'text', 'body': 'https://example.org/'}
+        self.call(self.ala, 200, 'POST', base + 'messages', message)
+        linked = revision()
+        self.assertGreater(linked, initial)
+        self.call(self.ala, 200, 'POST', base + 'messages', message)
+        self.assertEqual(revision(), linked)
+        file = make_packet('sample.txt', 'file', {'sample.txt': b'hello'})
+        self.call(self.ala, 200, 'POST', base + 'share', make_share('', file))
+        shared = revision()
+        self.assertGreater(shared, linked)
+        self.save(make_packet('sample.txt', 'file', {'sample.txt': b'updated'}, 'version'))
+        self.assertGreater(revision(), shared)
 
     def test_edit_nested_file_creates_folder_version_without_replacing_unchanged_line(self):
         base = self.room()
@@ -662,6 +759,7 @@ class TempChatTest(unittest.TestCase):
             schema = Path(__file__).resolve().parents[1].joinpath('schema.sql').read_text()
             legacy = (schema.replace(", lang TEXT NOT NULL DEFAULT ''", '')
                       .replace(', owner INTEGER REFERENCES accounts ON DELETE SET NULL', '')
+                      .replace(', catalog_revision INTEGER NOT NULL DEFAULT 0', '')
                       .replace(', deleted_revision INTEGER NOT NULL DEFAULT 0', '')
                       .replace('kind TEXT NOT NULL, UNIQUE(asset,num)', 'UNIQUE(asset,num)')
                       .replace(', sender TEXT, attachments TEXT', '')

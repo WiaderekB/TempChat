@@ -123,6 +123,8 @@ def version(db, asset, author, now, note, manifest, size, kind, lang='', uploade
     num = db.execute('SELECT coalesce(max(num),0)+1 FROM versions WHERE asset=?', (asset,)).fetchone()[0]
     db.execute('INSERT INTO versions(asset,num,author,created,note,manifest,size,kind,lang,uploader) VALUES(?,?,?,?,?,?,?,?,?,?)',
                (asset, num, author, now, note, json.dumps(manifest, ensure_ascii=False), size, kind, lang, uploader))
+    db.execute('UPDATE rooms SET catalog_revision=catalog_revision+1 WHERE code=(SELECT room FROM assets WHERE id=?)',
+               (asset,))
     return num
 
 

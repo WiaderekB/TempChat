@@ -1,3 +1,4 @@
+import gzip
 import hashlib
 import hmac
 import ipaddress
@@ -45,6 +46,40 @@ STATIC = {'/': 'index.html', '/admin': 'index.html', '/app.js': 'app.js',
           '/vendor/fonts/FiraCode-Regular.woff2': 'vendor/fonts/FiraCode-Regular.woff2'}
 MIME = {'.html': 'text/html', '.js': 'text/javascript', '.mjs': 'text/javascript',
         '.css': 'text/css', '.woff2': 'font/woff2'}
+
+
+def load_web(directory):
+    # One revision for the whole module graph, including lazy imports and workers.
+    files = {name: (directory / name).read_bytes() for name in sorted(set(STATIC.values()))}
+    digest = hashlib.sha256()
+    for name, body in files.items():
+        digest.update(name.encode() + b'\0' + hashlib.sha256(body).digest())
+    prefix = '/static/' + digest.hexdigest()[:20]
+    files['index.html'] = files['index.html'].replace(b'/static/', prefix.encode() + b'/')
+    responses = {}
+    for name, body in files.items():
+        mime = MIME[Path(name).suffix]
+        compressed = None
+        if mime.startswith('text/'):
+            mime += '; charset=utf-8'
+            compressed = gzip.compress(body, compresslevel=6, mtime=0)
+        responses[name] = mime, body, compressed
+    return prefix, responses
+
+
+STATIC_PREFIX, WEB_FILES = load_web(ROOT / 'web')
+VERSIONED_FILES = {STATIC_PREFIX + path: name for path, name in STATIC.items() if name != 'index.html'}
+ROOM_CONTENT = re.compile(r'/api/room/[0-9]{6}/(?:messages|catalog|assets/\d+/\d+/(?:preview|changes|edit))')
+
+
+def encode_response(req, body, compressed=None):
+    req.headers.append(('Vary', 'Accept-Encoding'))
+    for option in req.env.get('HTTP_ACCEPT_ENCODING', '').lower().split(','):
+        match = re.fullmatch(r'gzip(?:\s*;\s*q\s*=\s*(\d(?:\.\d{0,3})?))?', option.strip())
+        if match and 0 < float(match[1] or 1) <= 1:
+            req.headers.append(('Content-Encoding', 'gzip'))
+            return compressed if compressed is not None else gzip.compress(body, compresslevel=3, mtime=0)
+    return body
 
 
 def rows(cursor):
@@ -108,6 +143,7 @@ class Request:
         self.cookies = SimpleCookie()
         self.cookies.load(env.get('HTTP_COOKIE',''))
         self.headers = []
+        self.cache_control = 'no-store'
 
     def cookie(self, key):
         item = self.cookies.get(key)
@@ -148,6 +184,7 @@ class App:
                     ('rooms', 'close_at', 'INTEGER'),
                     ('rooms', 'history_id', 'TEXT'),
                     ('rooms', 'upload_revision', 'INTEGER NOT NULL DEFAULT 0'),
+                    ('rooms', 'catalog_revision', 'INTEGER NOT NULL DEFAULT 0'),
                     ('rooms', 'owner', 'INTEGER REFERENCES accounts ON DELETE SET NULL'),
                     ('accounts', 'disabled', 'INTEGER NOT NULL DEFAULT 0'),
                     ('assets', 'deleted_revision', 'INTEGER NOT NULL DEFAULT 0'),
@@ -229,6 +266,7 @@ class App:
 
     def __call__(self, env, start_response):
         status, extra = 200, []
+        cache_control = 'no-store'
         try:
             req = Request(env)
             result = self.dispatch(req)
@@ -237,6 +275,9 @@ class App:
                 mime, payload = result
             else:
                 mime, payload = 'application/json; charset=utf-8', json.dumps(result, ensure_ascii=False).encode()
+                if req.method == 'GET' and len(payload) >= 1024 and ROOM_CONTENT.fullmatch(req.path):
+                    payload = encode_response(req, payload)
+            cache_control = req.cache_control
         except (Problem, ValueError, UnicodeError, RecursionError) as err:
             status = err.status if isinstance(err, Problem) else 400
             message = str(err) if isinstance(err, Problem) else 'Invalid request data.'
@@ -244,7 +285,7 @@ class App:
         except Exception:
             traceback.print_exc()
             status, mime, payload = 500, 'application/json', b'{"error":"Server error."}'
-        headers = [('Content-Type',mime),('Cache-Control','no-store'),
+        headers = [('Content-Type',mime),('Cache-Control',cache_control),
                    ('Referrer-Policy','no-referrer'),('X-Content-Type-Options','nosniff'),
                    ('Content-Security-Policy',"default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")]
         if isinstance(payload,bytes):
@@ -257,12 +298,17 @@ class App:
 
     def dispatch(self, req):
         path, method = req.path, req.method
-        if method == 'GET' and (path in STATIC or re.fullmatch(r'/r/[0-9]{6}',path)):
-            name = STATIC.get(path, 'index.html')
-            mime = MIME[Path(name).suffix]
-            if mime.startswith('text/'):
-                mime += '; charset=utf-8'
-            return mime, (ROOT/'web'/name).read_bytes()
+        if method == 'GET':
+            name = STATIC.get(path) or VERSIONED_FILES.get(path)
+            if re.fullmatch(r'/r/[0-9]{6}', path):
+                name = 'index.html'
+            if name:
+                if path in VERSIONED_FILES:
+                    req.cache_control = 'public, max-age=31536000, immutable'
+                mime, body, compressed = WEB_FILES[name]
+                if compressed is not None:
+                    body = encode_response(req, body, compressed)
+                return mime, body
         if path == '/api/health' and method == 'GET':
             with closing(self.connect()) as db:
                 db.execute('SELECT code FROM rooms LIMIT 1').fetchone()
@@ -308,7 +354,7 @@ class App:
                     self.uploads.release()
             compiling = method == 'POST' and action.endswith('/latex')
             writing = method != 'GET' and not compiling and action != 'share-conflicts'
-            db.execute('BEGIN IMMEDIATE' if writing or action == 'state' else 'BEGIN')
+            db.execute('BEGIN IMMEDIATE' if writing else 'BEGIN')
             if action == 'join' and method == 'POST':
                 self.throttle(req,'join',45)
                 info = self.room(db,room,now)
@@ -323,11 +369,16 @@ class App:
             nick = member['nick']
             if action == 'state' and method == 'GET':
                 if now-member['seen']>=15:
+                    # Most polls are reads. Only claim the writer for a presence heartbeat.
+                    db.commit()
+                    db.execute('BEGIN IMMEDIATE')
+                    now = int(time.time())
+                    member = self.member(db, req, room, now)
                     db.execute('UPDATE members SET seen=? WHERE token=?',(now,member['token']))
                     self.touch(db,room,now)
                 info = self.room(db,room,now)
                 people = [r[0] for r in db.execute('SELECT nick FROM members WHERE room=? AND seen>? ORDER BY nick',(room,now-PRESENCE))]
-                return {'room':{key: info[key] for key in info.keys() if key != 'owner'},'nick':nick,'people':people,
+                return {'room':{key: info[key] for key in info.keys() if key != 'owner'},'nick':member['nick'],'people':people,
                         'last':db.execute('SELECT coalesce(max(id),0) FROM messages WHERE room=?',(room,)).fetchone()[0]}
             if action == 'leave' and method == 'POST':
                 db.execute('DELETE FROM members WHERE token=?',(member['token'],))

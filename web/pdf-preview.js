@@ -1,7 +1,7 @@
 import { element, link, iconControl } from './ui.js';
 import { AnnotationMode, getDocument, GlobalWorkerOptions } from './vendor/pdfjs/pdf.min.mjs';
 
-GlobalWorkerOptions.workerSrc = '/vendor/pdfjs/pdf.worker.min.mjs';
+GlobalWorkerOptions.workerSrc = new URL('./vendor/pdfjs/pdf.worker.min.mjs', import.meta.url).href;
 
 export function pdfPreview({ blob, url }, filename) {
   const panel = element('div');

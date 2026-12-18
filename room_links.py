@@ -42,9 +42,11 @@ def links_in(body):
 
 
 def remember(db, room, author, created, body):
-    db.executemany('INSERT INTO room_links(room,url,name,host,author,created) VALUES(?,?,?,?,?,?) '
-                   'ON CONFLICT(room,url) DO NOTHING',
-                   ((room, url, name, host, author, created) for url, name, host in links_in(body)))
+    added = db.executemany('INSERT INTO room_links(room,url,name,host,author,created) VALUES(?,?,?,?,?,?) '
+                           'ON CONFLICT(room,url) DO NOTHING',
+                           ((room, url, name, host, author, created) for url, name, host in links_in(body)))
+    if added.rowcount > 0:
+        db.execute('UPDATE rooms SET catalog_revision=catalog_revision+1 WHERE code=?', (room,))
 
 
 def backfill(db):

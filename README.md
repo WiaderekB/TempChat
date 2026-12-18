@@ -41,6 +41,8 @@ python3 server.py
 
 Open [the local admin panel](http://localhost:3087/admin), sign in with the generated password, and create a room. Share the invite link or use the code on [the local join page](http://localhost:3087/). Use the Docker stack below to enable LaTeX compilation.
 
+Restart the Python server after editing files in `web/`. It prepares compressed copies and calculates a new URL prefix from the file contents at startup.
+
 ## Self-host
 
 ### Docker Compose
@@ -71,6 +73,8 @@ client_max_body_size 69m;
 ```
 
 Point DNS at the proxy and use the HTTPS origin as `APP_URL`. To apply request limits per client, set `TRUSTED_PROXY` to the proxy IP or CIDR as seen by the app container and have the proxy set `X-Real-IP`. Check `/api/health` after deployment, then open `/admin` to create a room.
+
+Forward `Accept-Encoding` and preserve the app's `Cache-Control` and `Vary` headers. Browsers can reuse versioned scripts, styles, and fonts under `/static/`. HTML, API responses, and shared files use `no-store`.
 
 | Environment variable | Purpose |
 | --- | --- |
