@@ -1117,29 +1117,87 @@ formAction($('create-form'), async () => {
   showRoomInvite(room.code, true);
 });
 
-function showInvite(title, label, address, description, extra = []) {
+function showInvite(title, { label, address, description, expires, next, returnFocus }) {
   const modal = present(title);
+  modal.body.className = 'invite-dialog';
+  const fieldLabel = element('label', label);
+  fieldLabel.htmlFor = 'invite-address';
   const input = element('input');
+  input.id = fieldLabel.htmlFor;
   input.value = address;
   input.readOnly = true;
-  input.setAttribute('aria-label', label);
-  const actions = element('div', '', 'small-actions');
-  actions.append(button('Copy link', () => copyText(address, 'Invite link copied.'), extra.length ? '' : 'primary'), ...extra);
-  modal.body.append(element('p', description), input, actions);
-  input.select();
+  input.spellcheck = false;
+  const row = element('div', '', 'invite-link-row');
+  const copy = element('button', '', 'invite-copy submit-progress' + (next ? '' : ' primary'));
+  copy.type = 'button';
+  const labelText = element('span', 'Copy link');
+  const symbol = element('span', '', 'invite-copy-icon');
+  const check = glyph('check');
+  check.firstElementChild.setAttribute('pathLength', '1');
+  symbol.append(glyph('copy'), check);
+  copy.append(symbol, labelText);
+  row.append(input, copy);
+  const field = element('div', '', 'invite-field');
+  field.append(fieldLabel, row);
+  const status = element('p', '', 'sr-only');
+  status.role = 'status';
+  modal.body.append(element('p', description, 'invite-description'), field, status);
+  if (expires) {
+    const time = element('time', dateTime(expires));
+    time.dateTime = new Date(expires * 1000).toISOString();
+    const details = element('p', '', 'invite-expiry');
+    details.append('Single use · Expires ', time);
+    modal.body.append(details);
+  }
+  if (next) modal.body.append(next);
+  const isCurrent = () => modal.el.open && modal.body.isConnected;
+  copy.addEventListener('click', async () => {
+    if (copy.hasAttribute('aria-busy')) return;
+    copy.setAttribute('aria-busy', 'true');
+    modal.error('');
+    try {
+      await navigator.clipboard.writeText(address);
+      if (!isCurrent()) return;
+      copy.dataset.copied = '';
+      labelText.textContent = 'Copied';
+      status.textContent = 'Invite link copied.';
+    } catch {
+      if (!isCurrent()) return;
+      delete copy.dataset.copied;
+      labelText.textContent = 'Copy link';
+      status.textContent = '';
+      modal.error('Automatic copying is unavailable. Copy the selected link.');
+      input.focus();
+      input.select();
+    } finally {
+      copy.removeAttribute('aria-busy');
+    }
+  });
+  if (returnFocus) modal.el.addEventListener('close', () => {
+    if (!modal.el.open) returnFocus()?.focus();
+  }, { once: true });
+  copy.focus();
 }
 
 function showRoomInvite(code, created = false) {
-  showInvite(created ? 'Room created' : 'Invite to room', 'Room invite link', fullLink(code),
-    'Share this link or give guests the room code ' + formatCode(code) + '.',
-    created ? [link('Open room', roomLink(code), 'button primary')] : []);
+  showInvite(created ? 'Room created' : 'Invite to room', {
+    label: 'Room invite link',
+    address: fullLink(code),
+    description: 'Share the link or give guests the room code ' + formatCode(code) + '.',
+    next: created ? link('Open room', roomLink(code), 'button primary invite-next') : null,
+  });
 }
 
-function showAccountInvite(invite) {
+function showAccountInvite(invite, returnFocus) {
   const address = new URL('/account', location.origin);
   address.hash = 'invite=' + invite.invite;
-  showInvite('Account invitation', 'Account invite link', address.href,
-    'This one-time link expires on ' + dateTime(invite.expires) + '. The recipient chooses their own password.');
+  showInvite('Account invitation', {
+    label: 'Account invite link',
+    address: address.href,
+    description: 'Share this link so the recipient can set their password.',
+    expires: invite.expires,
+    returnFocus,
+  });
 }
 
 async function loadAccounts() {
@@ -1151,10 +1209,16 @@ async function loadAccounts() {
     detail.textContent = status + ' · ' + account.rooms + ' / ' + account.room_limit + ' active rooms';
     const actions = element('div', '', 'small-actions');
     actions.append(button('Edit room limit', () => editAccountLimit(account)));
-    if (!account.active) actions.append(button('New invite link', async () => {
-      showAccountInvite(await request(adminAPI + 'users/' + account.id + '/invite', { method: 'POST' }));
-      await loadAccounts();
-    }));
+    if (!account.active) {
+      const id = 'renew-invite-' + account.id;
+      const renew = button('New invite link', async () => {
+        const invite = await request(adminAPI + 'users/' + account.id + '/invite', { method: 'POST' });
+        detail.textContent = 'Invited · ' + account.rooms + ' / ' + account.room_limit + ' active rooms';
+        showAccountInvite(invite, () => $(id));
+      });
+      renew.id = id;
+      actions.append(renew);
+    }
     card.append(element('h3', account.username), detail, actions);
     return card;
   });
@@ -1201,7 +1265,7 @@ formAction($('invite-form'), async () => {
     room_limit: $('invite-limit').valueAsNumber,
   } });
   $('invite-form').reset();
-  showAccountInvite(signup);
+  showAccountInvite(signup, () => $('invite-username'));
   await loadAccounts();
 });
 

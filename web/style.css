@@ -525,6 +525,24 @@ dialog .section-head { position: sticky; top: 0; background: var(--panel); }
 #close-dialog { width: 2.1rem; min-height: 2.1rem; font-size: 1.1rem; padding: 0; }
 #dialog-body { padding: 1rem; overflow-wrap: anywhere; }
 #dialog-body > :last-child { margin-bottom: 0; }
+.invite-dialog { display: grid; gap: .85rem; }
+dialog:has(.invite-dialog) { width: min(33rem, calc(100% - 1.5rem)); }
+dialog:has(.invite-dialog) .section-head { min-height: 3.2rem; }
+dialog:has(.invite-dialog) :focus-visible { outline: 1px solid currentColor; outline-offset: -3px; }
+.invite-description, .invite-expiry { margin: 0; color: var(--muted); font-size: .88rem; }
+.invite-field { display: grid; gap: .35rem; min-width: 0; }
+.invite-field label { font-size: .8rem; }
+.invite-link-row { display: grid; grid-template-columns: minmax(0, 1fr) 7.5rem; gap: .4rem; }
+.invite-link-row input { min-width: 0; font: .78rem var(--code); }
+.invite-link-row input:not(:focus) { text-overflow: ellipsis; }
+.invite-copy { gap: .4rem; padding-inline: .5rem; }
+.invite-copy-icon { display: grid; }
+.invite-copy-icon .glyph { grid-area: 1 / 1; }
+.invite-copy-icon .glyph:last-child, .invite-copy[data-copied] .glyph:first-child { opacity: 0; }
+.invite-copy[data-copied] .glyph:last-child { opacity: 1; }
+.invite-expiry { font-size: .8rem; }
+.invite-expiry time { color: var(--text); }
+.invite-next { justify-self: end; }
 .dialog-form .small-actions { margin-top: .5rem; }
 #notice { position: fixed; z-index: 2; bottom: 1rem; right: 1rem; max-width: min(30rem, calc(100% - 2rem)); color: var(--text); background: #263832; border: 1px solid #577a6c; border-radius: .65rem; box-shadow: 0 12px 38px #0007; padding: .75rem 1rem; overflow-wrap: anywhere; }
 #notice.is-error { background: #422a2e; border-color: #a46060; }
@@ -575,14 +593,27 @@ dialog .section-head { position: sticky; top: 0; background: var(--panel); }
   }
 
   .submit-progress[aria-busy="true"]::after { animation: save-progress 950ms var(--motion-ease) infinite alternate; }
+  .invite-copy-icon .glyph { transition: opacity var(--motion-control); }
+  .invite-copy[data-copied] .glyph:last-child path {
+    stroke-dasharray: 1;
+    animation: invite-check var(--motion-panel) var(--motion-ease);
+  }
   #notice:not([hidden]) { animation: notice-in var(--motion-control) var(--motion-ease); }
 }
 
+@keyframes invite-check {
+  from { stroke-dashoffset: 1; }
+  to { stroke-dashoffset: 0; }
+}
 @keyframes save-progress {
   to { transform: translateX(212%); }
 }
 @keyframes notice-in {
   from { opacity: 0; transform: translateY(.25rem); }
+}
+
+@media (max-width: 400px) {
+  .invite-link-row { grid-template-columns: minmax(0, 1fr); }
 }
 
 @media (max-width: 760px) {
