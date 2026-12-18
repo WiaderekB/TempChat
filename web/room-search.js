@@ -1,4 +1,4 @@
-import { button, dateTime, element, glyph, present, request } from './ui.js';
+import { button, dateTime, element, externalLink, glyph, present, request } from './ui.js';
 
 const sources = [
   { key: 'assets', title: 'Assets', endpoint: 'search', cursor: 'offset', more: 'More assets' },
@@ -74,13 +74,14 @@ export function roomSearch(base, { navigate, openAsset, findMessage, renderMessa
     function append(group, page) {
       for (const item of page.items) {
         const row = element('li');
-        const hit = button('', group.key === 'assets'
+        const hit = item.kind === 'link' ? externalLink('', item.url, 'button room-search-hit')
+          : button('', group.key === 'assets'
           ? () => closeAnd(() => openAsset(item.id, item.num, item.path))
           : () => showMessage(item.id), 'room-search-hit');
         if (group.key === 'assets') {
           const kind = item.entry_kind;
           const name = item.path ? item.path.split('/').at(-1) : item.name;
-          const detail = item.path ? item.name + '/' + item.path
+          const detail = item.kind === 'link' ? item.url : item.path ? item.name + '/' + item.path
             : ({ code: 'Code', folder: 'Folder', file: 'File' })[kind] + ' · v' + item.num;
           hit.classList.add('room-search-asset');
           const label = element('span', '', 'room-search-label');

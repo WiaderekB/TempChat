@@ -3,6 +3,7 @@
 !requirements.txt
 !server.py
 !assets.py
+!room_links.py
 !tex_worker.py
 !schema.sql
 !web/

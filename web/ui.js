@@ -21,6 +21,8 @@ const iconPaths = {
   image: 'M3 4h18v16H3Zm0 13 5-5 4 4 3-3 6 6m-6-11h.01',
   minus: 'M5 12h14',
   plus: 'M5 12h14m-7-7v14',
+  more: 'M5 12h.01M12 12h.01M19 12h.01',
+  rename: 'M5 5h14M5 19h14M12 5v14M8 9H5m14 0h-3',
   left: 'm15 6-6 6 6 6',
   right: 'm9 6 6 6-6 6',
   eye: 'M2 12s3.6-6 10-6 10 6 10 6-3.6 6-10 6S2 12 2 12Zm13 0a3 3 0 1 1-6 0 3 3 0 0 1 6 0Z',
@@ -65,6 +67,13 @@ export function button(label, action, className = '') {
 export function link(label, target, className = 'button') {
   const node = element('a', label, className);
   node.href = target;
+  return node;
+}
+
+export function externalLink(label, target, className) {
+  const node = link(label, target, className);
+  node.target = '_blank';
+  node.rel = 'noopener noreferrer';
   return node;
 }
 
@@ -251,7 +260,8 @@ export function snippetPicker(field, list, onSelect) {
       option.id = 'snippet-option-' + snippet.id;
       option.role = 'option';
       option.dataset.index = index;
-      option.append(element('span', snippet.name), element('span', languageLabel(snippet.lang), 'muted'));
+      option.append(element('span', snippet.name),
+        element('span', snippet.kind === 'file' ? 'File' : languageLabel(snippet.lang), 'muted'));
       options.append(option);
     }
     list.replaceChildren(options);
@@ -319,8 +329,11 @@ export function snippetPicker(field, list, onSelect) {
 
   return {
     get selected() { return selected; },
+    fileNamed(name) {
+      return choices.find((item) => item.kind === 'file' && item.name.normalize('NFC') === name.trim().normalize('NFC'));
+    },
     update(snippets) {
-      const next = JSON.stringify(snippets.map(({ id, name, lang }) => [id, name, lang]));
+      const next = JSON.stringify(snippets.map(({ id, name, lang, kind, num }) => [id, name, lang, kind, num]));
       if (next === signature) return;
       signature = next;
       choices = snippets;

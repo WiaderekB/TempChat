@@ -18,9 +18,18 @@ test('links and tables render without enabling HTML or embedded images', () => {
     '[invalid](javascript:alert%281%29)',
     '| Item | Count |\n|---|---:|\n| File | 1 |',
   ].join('\n\n'));
-  assert.match(html, /<a href="https:\/\/example\.com">website<\/a>/);
+  assert.match(html, /<a href="https:\/\/example\.com" target="_blank" rel="noopener noreferrer">website<\/a>/);
   assert.match(html, /<a href="https:\/\/example\.com\/photo\.png">image<\/a>/);
   assert.match(html, /&lt;img/);
   assert.doesNotMatch(html, /<img|href="javascript:|style="/);
   assert.match(html, /<td class="align-right">1<\/td>/);
+});
+
+test('pasted web URLs preserve query and fragment and stay plain inside code', () => {
+  const html = markdownHtml('See (https://example.com/doc?x=1&y=2#part). Then www.example.org.\n\n' +
+    '`https://example.com/inline`\n\n~~~\nhttps://example.com/fenced\n~~~');
+  assert.match(html, /href="https:\/\/example\.com\/doc\?x=1&amp;y=2#part" target="_blank" rel="noopener noreferrer"/);
+  assert.match(html, /<\/a>\)\./);
+  assert.match(html, /href="http:\/\/www\.example\.org"/);
+  assert.equal((html.match(/<a /g) ?? []).length, 2);
 });

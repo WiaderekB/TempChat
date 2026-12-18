@@ -20,6 +20,7 @@ from wsgiref.simple_server import make_server
 from wsgiref.util import FileWrapper
 
 import assets
+import room_links
 from assets import Problem, require
 from tex_worker import ENGINES, request_pdf
 
@@ -134,6 +135,7 @@ class App:
                     ('versions', 'uploader', 'TEXT'),
                     ('versions', 'hidden', 'INTEGER NOT NULL DEFAULT 0'),
                     ('versions', 'visibility_revision', 'INTEGER NOT NULL DEFAULT 0'),
+                    ('versions', 'kind', 'TEXT'),
                 ):
                     columns = {column['name'] for column in db.execute(f'PRAGMA table_info({table})')}
                     if name not in columns:
@@ -141,9 +143,13 @@ class App:
                         migrate_uploaders |= name == 'uploader'
                 db.execute('UPDATE rooms SET history_id=lower(hex(randomblob(16))) WHERE history_id IS NULL')
                 db.execute('CREATE UNIQUE INDEX IF NOT EXISTS room_history ON rooms(history_id)')
+                db.execute('UPDATE versions SET kind=(SELECT a.kind FROM assets a WHERE a.id=versions.asset) WHERE kind IS NULL')
                 assets.migrate_snippets(db)
                 if migrate_uploaders:
                     assets.migrate_uploaders(db)
+                if db.execute('PRAGMA user_version').fetchone()[0] < 1:
+                    room_links.backfill(db)
+                    db.execute('PRAGMA user_version=1')
         if sweep:
             threading.Thread(target=self.sweeper,daemon=True).start()
 
@@ -250,7 +256,8 @@ class App:
             require(match,404,'Not found.')
             room, action = match.groups()
             folder_upload = re.fullmatch(r'assets/(\d+)/(\d+)/files', action)
-            if method == 'POST' and (action in ('assets', 'share') or folder_upload):
+            replacement = re.fullmatch(r'assets/(\d+)/(\d+)/replace', action)
+            if method == 'POST' and (action in ('assets', 'share') or folder_upload or replacement):
                 self.member(db,req,room,now)
                 require(self.uploads.acquire(blocking=False),503,'Other uploads are in progress. Try again shortly.')
                 try:
@@ -260,10 +267,16 @@ class App:
                     saved_at = int(time.time())
                     member = self.member(db,req,room,saved_at)
                     if shared:
-                        return assets.share(db, room, member, saved_at, *packet)
+                        text, packets = packet
+                        saved = assets.share(db, room, member, saved_at, text, packets)
+                        room_links.remember(db, room, member['nick'], saved_at, text)
+                        return saved
                     if folder_upload:
                         row, manifest = assets.snapshot(db, room, *folder_upload.groups())
                         return assets.update_folder(db, room, row, manifest, member, saved_at, packet)
+                    if replacement:
+                        row, _ = assets.snapshot(db, room, *replacement.groups())
+                        return assets.replace_code(db, room, row, member, saved_at, packet)
                     return assets.save(db,room,member,saved_at,packet)
                 finally:
                     self.uploads.release()
@@ -309,13 +322,15 @@ class App:
                         return assets.save_snippet(db, room, member, now, body, lang, data)
                     db.execute("INSERT INTO messages(room,kind,author,body,lang,created,sender) VALUES(?,?,?,?,?,?,?)",
                                (room,kind,nick,body,'',now,member['token']))
+                    room_links.remember(db, room, nick, now, body)
                     return {'ok':True}
                 if method == 'GET':
                     return self.messages(db,req,room,member['token'])
             if action == 'catalog' and method == 'GET':
                 items = assets.catalog(db, room)
                 return {'files': [item for item in items if item['kind'] != 'code'],
-                        'codes': [item for item in items if item['kind'] == 'code']}
+                        'codes': [item for item in items if item['kind'] == 'code'],
+                        'links': room_links.catalog(db, room)}
             if action == 'share-conflicts' and method == 'POST':
                 return assets.share_conflicts(db, room, req.body(32768).get('items'))
             if action == 'upload-visibility' and method == 'GET':
@@ -330,12 +345,14 @@ class App:
                     query = req.arg('q').strip()
                     if action == 'room-search':
                         return {'messages': self.search_messages(db, req, room, page_size=6),
-                                'assets': assets.search_paths(db, room, query, 'all', 0, page_size=6)}
+                                'assets': assets.search_paths(db, room, query, 'all', 0, page_size=6,
+                                                              links=room_links.catalog(db, room))}
                     category = req.arg('category', 'all')
                     offset = req.arg('offset', '0')
-                    require(0 < len(query) <= 1024 and category in ('all', 'files', 'codes') and
+                    require(0 < len(query) <= 1024 and category in ('all', 'files', 'codes', 'links') and
                             re.fullmatch(r'[0-9]{1,9}', offset), 400, 'Invalid search.')
-                    return assets.search_paths(db, room, query, category, int(offset))
+                    return assets.search_paths(db, room, query, category, int(offset),
+                                               links=room_links.catalog(db, room) if category in ('all', 'links') else ())
                 finally:
                     self.searches.release()
             code = re.fullmatch(r'code/(\d+)',action)
@@ -388,7 +405,7 @@ class App:
 
     @staticmethod
     def messages(db,req,room,token):
-        query = ('SELECT m.id,m.room,m.kind,m.author,m.body,m.lang,m.asset,m.num,m.created,m.attachments,a.name,a.kind AS asset_kind,'
+        query = ('SELECT m.id,m.room,m.kind,m.author,m.body,m.lang,m.asset,m.num,m.created,m.attachments,a.name,v.kind AS asset_kind,'
                  'coalesce(m.sender=?,0) AS mine,coalesce(v.hidden,0) AS upload_hidden FROM messages m '
                  'LEFT JOIN assets a ON a.id=m.asset LEFT JOIN versions v ON v.asset=m.asset AND v.num=m.num WHERE m.room=?')
         around = req.arg('around')
@@ -515,21 +532,25 @@ class App:
         raise Problem(404,'Not found.')
 
     def asset_action(self,db,req,room,member,now,action):
-        match = re.fullmatch(r'assets/(\d+)(?:/(\d+)/(download|preview|changes|restore|latex|edit))?',action)
+        match = re.fullmatch(r'assets/(\d+)(?:/(\d+)/(download|preview|changes|restore|latex|edit|rename))?',action)
         require(match,404,'Asset not found.')
         asset, num, op = match.groups()
         if not op and req.method == 'GET':
             obj = db.execute('SELECT * FROM assets WHERE id=? AND room=?',(asset,room)).fetchone()
             require(obj,404,'Asset not found.')
-            history = rows(db.execute('SELECT num,author,created,note,size,lang,coalesce(uploader=?,0) AS mine '
+            history = rows(db.execute("SELECT num,author,created,note,size,lang,kind,coalesce(uploader=?,0) AS mine, "
+                                      "CASE WHEN kind='file' THEN (SELECT key FROM json_each(manifest) LIMIT 1) END AS filename "
                                       'FROM versions WHERE asset=? AND hidden=0 ORDER BY num DESC', (member['token'], asset)))
             require(history, 404, 'Asset not found.')
-            return {**dict(obj),'history':history}
+            return {**dict(obj), 'kind': history[0]['kind'], 'history': history}
         row, manifest = assets.snapshot(db,room,asset,num)
         path = req.arg('path')
         if op == 'latex':
             require(req.method == 'POST', 405, 'Method not allowed.')
             return self.render_latex(db, req, room, row, manifest, path)
+        if op == 'rename':
+            require(req.method == 'POST', 405, 'Method not allowed.')
+            return assets.rename(db, room, row, manifest, path, member, now, req.body(8192).get('name'))
         if op == 'edit':
             path = path or (next(iter(manifest)) if row['kind'] != 'folder' else '')
             require(manifest.get(path), 404, 'File not found.')
@@ -546,7 +567,8 @@ class App:
             snippet = None
             if row['kind'] == 'code':
                 snippet = assets.get_blob(db, room, manifest[assets.CODE_PATH]).decode()
-            return assets.revision(db,room,asset,member,now,f'Restored v{num}',manifest,row['size'],snippet,row['lang'])
+            return assets.revision(db, room, asset, member, now, f'Restored v{num}', manifest,
+                                   row['size'], row['kind'], snippet, row['lang'])
         require(req.method == 'GET' and op != 'restore',405,'Method not allowed.')
         if op == 'changes':
             base = req.arg('from') or str(db.execute(
@@ -554,6 +576,10 @@ class App:
             require(re.fullmatch(r'[0-9]{1,19}', base) and int(base) < int(num),
                     400, 'Choose an earlier version to compare.')
             old = assets.snapshot(db, room, asset, int(base))[1] if int(base) else {}
+            if row['kind'] != 'folder':
+                entry = next(iter(manifest))
+                if path == entry and old:
+                    old = {entry: next(iter(old.values()))}
             if path:
                 if req.arg('format') == 'split':
                     return assets.diff_blocks(db, room, old, manifest, path)

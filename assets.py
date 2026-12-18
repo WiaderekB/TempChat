@@ -119,31 +119,41 @@ def copy_name(db, room, name, kind, reserved=()):
         i += 1
 
 
-def version(db, asset, author, now, note, manifest, size, lang, uploader=None):
+def version(db, asset, author, now, note, manifest, size, kind, lang='', uploader=None):
     num = db.execute('SELECT coalesce(max(num),0)+1 FROM versions WHERE asset=?', (asset,)).fetchone()[0]
-    db.execute('INSERT INTO versions(asset,num,author,created,note,manifest,size,lang,uploader) VALUES(?,?,?,?,?,?,?,?,?)',
-               (asset, num, author, now, note, json.dumps(manifest, ensure_ascii=False), size, lang, uploader))
+    db.execute('INSERT INTO versions(asset,num,author,created,note,manifest,size,kind,lang,uploader) VALUES(?,?,?,?,?,?,?,?,?,?)',
+               (asset, num, author, now, note, json.dumps(manifest, ensure_ascii=False), size, kind, lang, uploader))
     return num
 
 
-def revision(db, room, asset, member, now, note, manifest, size, snippet=None, lang=''):
-    num = version(db, asset, member['nick'], now, note, manifest, size, lang, member['token'])
-    kind, body = ('code', snippet) if snippet is not None else ('asset', note)
+def revision(db, room, asset, member, now, note, manifest, size, kind, snippet=None, lang=''):
+    num = version(db, asset, member['nick'], now, note, manifest, size, kind, lang, member['token'])
+    message_kind, body = ('code', snippet) if snippet is not None else ('asset', note)
     db.execute('INSERT INTO messages(room,kind,author,body,lang,asset,num,created,sender) VALUES(?,?,?,?,?,?,?,?,?)',
-               (room, kind, member['nick'], body, lang, asset, num, now, member['token']))
+               (room, message_kind, member['nick'], body, lang, asset, num, now, member['token']))
     return {'asset': asset, 'num': num}
+
+
+def named_asset(db, room, name):
+    return db.execute('SELECT a.id,coalesce((SELECT kind FROM versions WHERE asset=a.id AND hidden=0 '
+                      'ORDER BY num DESC LIMIT 1),a.kind) AS kind FROM assets a WHERE a.room=? AND a.name=?',
+                      (room, name)).fetchone()
+
+
+def version_compatible(old, new):
+    return (old == 'folder') == (new == 'folder')
 
 
 def save(db, room, member, now, packet, announce=True, reserved=()):
     name, kind, mode, note, manifest, contents, size = packet
-    existing = db.execute('SELECT * FROM assets WHERE room=? AND name=?', (room, name)).fetchone()
+    existing = named_asset(db, room, name)
     if existing and mode == 'copy':
         name = copy_name(db, room, name, kind, reserved)
         if kind == 'file':
             manifest = {name: next(iter(manifest.values()))}
         existing = None
     if existing:
-        require(mode == 'version' and existing['kind'] == kind,
+        require(mode == 'version' and version_compatible(existing['kind'], kind),
                 409, f'“{name}” is already in use. Choose a new version or save a copy.')
         asset = existing['id']
     else:
@@ -151,9 +161,9 @@ def save(db, room, member, now, packet, announce=True, reserved=()):
         asset = db.execute('INSERT INTO assets(room,name,kind) VALUES(?,?,?)', (room,name,kind)).lastrowid
     store_blobs(db, room, contents)
     if not announce:
-        num = version(db, asset, member['nick'], now, note, manifest, size, '', member['token'])
+        num = version(db, asset, member['nick'], now, note, manifest, size, kind, uploader=member['token'])
         return {'asset': asset, 'num': num, 'name': name, 'kind': kind, 'size': size}
-    return revision(db, room, asset, member, now, note, manifest, size)
+    return revision(db, room, asset, member, now, note, manifest, size, kind)
 
 
 def share(db, room, member, now, text, packets):
@@ -174,13 +184,13 @@ def share_conflicts(db, room, items):
         name = path_name(item.get('name'), False)
         kind = item['kind']
         if name not in names:
-            existing = db.execute('SELECT kind FROM assets WHERE room=? AND name=?', (room, name)).fetchone()
+            existing = named_asset(db, room, name)
             if not existing:
                 names[name] = kind
                 conflicts.append(None)
                 continue
             names[name] = existing['kind']
-        conflicts.append({'version': names[name] == kind})
+        conflicts.append({'version': version_compatible(names[name], kind)})
     return {'conflicts': conflicts}
 
 
@@ -194,7 +204,7 @@ def migrate_uploaders(db):
 
 def upload_visibility(db, room, asset, num, hidden, actor):
     row = db.execute('SELECT v.uploader,v.hidden FROM versions v JOIN assets a ON a.id=v.asset '
-                     "WHERE a.room=? AND a.id=? AND v.num=? AND a.kind IN ('file','folder')",
+                     "WHERE a.room=? AND a.id=? AND v.num=? AND v.kind IN ('file','folder')",
                      (room, asset, num)).fetchone()
     require(row, 404, 'Upload not found.')
     require(actor is None or row['uploader'] == actor, 403, 'Only the uploader or a room administrator can change this upload.')
@@ -207,14 +217,14 @@ def upload_visibility(db, room, asset, num, hidden, actor):
 
 def hidden_uploads(db, room, actor):
     return [dict(row) for row in db.execute(
-        'SELECT a.id AS asset,a.name,a.kind,v.num,v.created FROM versions v JOIN assets a ON a.id=v.asset '
+        'SELECT a.id AS asset,a.name,v.kind,v.num,v.created FROM versions v JOIN assets a ON a.id=v.asset '
         'WHERE a.room=? AND v.hidden=1 AND (? IS NULL OR v.uploader=?) ORDER BY v.visibility_revision DESC',
         (room, actor, actor))]
 
 
 def changed_uploads(db, room, since):
     return [dict(row) for row in db.execute(
-        'SELECT a.id AS asset,v.num,v.hidden,CASE WHEN v.hidden=0 THEN a.name END AS name,a.kind,'
+        'SELECT a.id AS asset,v.num,v.hidden,CASE WHEN v.hidden=0 THEN a.name END AS name,v.kind,'
         'CASE WHEN v.hidden=0 THEN v.size END AS size FROM versions v JOIN assets a ON a.id=v.asset '
         'WHERE a.room=? AND v.visibility_revision>?', (room, since))]
 
@@ -243,14 +253,19 @@ def save_snippet(db, room, member, now, text, lang, data):
         asset = create_snippet(db, room, name.strip() or 'Code snippet')
     else:
         require(type(asset) is int and 0 < asset < 2**63, 400, 'Invalid code snippet.')
-        require(db.execute("SELECT 1 FROM assets WHERE id=? AND room=? AND kind='code'",
-                           (asset, room)).fetchone(), 404, 'Code snippet not found.')
+        latest = db.execute('SELECT v.num,v.kind FROM versions v JOIN assets a ON a.id=v.asset '
+                            'WHERE a.id=? AND a.room=? AND v.hidden=0 ORDER BY v.num DESC LIMIT 1',
+                            (asset, room)).fetchone()
+        require(latest and latest['kind'] != 'folder', 404, 'File or code snippet not found.')
+        if latest['kind'] != 'code' or 'version' in data:
+            require(type(data.get('version')) is int and data['version'] == latest['num'],
+                    409, 'A newer version exists or this asset changed type. Open the latest version to continue.')
     note = data.get('note', '')
     require(isinstance(note, str) and len(note) <= 200, 400, 'The version note is too long.')
     encoded = text.encode()
     digest = hashlib.sha256(encoded).hexdigest()
     store_blobs(db, room, {digest: encoded})
-    return revision(db, room, asset, member, now, note.strip(), {CODE_PATH: digest}, len(encoded), text, lang)
+    return revision(db, room, asset, member, now, note.strip(), {CODE_PATH: digest}, len(encoded), 'code', text, lang)
 
 
 def migrate_snippets(db):
@@ -261,7 +276,8 @@ def migrate_snippets(db):
         data = message['body'].encode()
         digest = hashlib.sha256(data).hexdigest()
         db.execute('INSERT OR IGNORE INTO blobs(room,digest,data) VALUES(?,?,?)', (room, digest, data))
-        num = version(db, asset, message['author'], message['created'], '', {CODE_PATH: digest}, len(data), message['lang'])
+        num = version(db, asset, message['author'], message['created'], '', {CODE_PATH: digest},
+                      len(data), 'code', message['lang'])
         db.execute('UPDATE messages SET asset=?,num=? WHERE id=?', (asset, num, message['id']))
 
 
@@ -311,7 +327,42 @@ def edit_text(db, room, row, manifest, path, member, now, text, note, lang):
     manifest[path] = digest
     filename = row['name'] if snippet else path
     return revision(db, room, row['asset'], member, now, note.strip() or f'Edited {filename}'[:200],
-                    manifest, size, text if snippet else None, lang if snippet else '')
+                    manifest, size, row['kind'], text if snippet else None, lang if snippet else '')
+
+
+def rename(db, room, row, manifest, path, member, now, name):
+    require_latest_version(db, row)
+    name = path_name(name.strip() if isinstance(name, str) else name, False)
+    original = path or row['name']
+    if path:
+        require(row['kind'] == 'folder' and manifest.get(path), 404, 'File not found.')
+        target = path_name(str(PurePosixPath(path).with_name(name)))
+        if target == path:
+            return {'asset': row['asset'], 'num': row['num'], 'path': path}
+        require(target not in manifest and not any(entry.startswith(target + '/') for entry in manifest),
+                409, 'That name is already in use in this folder.')
+        manifest[target] = manifest.pop(path)
+    else:
+        if name == original and (row['kind'] != 'file' or name in manifest):
+            return {'asset': row['asset'], 'num': row['num'], 'path': ''}
+        require(name == original or not named_asset(db, room, name), 409, 'That name is already in use in this room.')
+        db.execute('UPDATE assets SET name=? WHERE id=?', (name, row['asset']))
+        if row['kind'] == 'file':
+            manifest = {name: next(iter(manifest.values()))}
+        target = ''
+    note = f'Renamed {PurePosixPath(original).name} to {name}'[:200]
+    saved = revision(db, room, row['asset'], member, now, note, manifest, row['size'], row['kind'], lang=row['lang'])
+    return {**saved, 'path': target}
+
+
+def replace_code(db, room, row, member, now, packet):
+    require(row['kind'] == 'code', 400, 'Select a code snippet.')
+    require_latest_version(db, row)
+    name, kind, mode, note, manifest, contents, size = packet
+    require(kind == 'file' and mode is None, 400, 'Choose one replacement file.')
+    store_blobs(db, room, contents)
+    return revision(db, room, row['asset'], member, now, note or f'Replaced with {name}'[:200],
+                    manifest, size, kind)
 
 
 def update_folder(db, room, row, manifest, member, now, packet):
@@ -339,11 +390,11 @@ def update_folder(db, room, row, manifest, member, now, packet):
     manifest.update(updates)
     if not note:
         note = f'Uploaded {next(iter(updates))}'[:200] if len(updates) == 1 else f'Uploaded {len(updates)} files'
-    return revision(db, room, row['asset'], member, now, note, manifest, merged_size)
+    return revision(db, room, row['asset'], member, now, note, manifest, merged_size, 'folder')
 
 
 def snapshot(db, room, asset, num):
-    row = db.execute('SELECT v.*,a.name,a.kind FROM versions v JOIN assets a ON a.id=v.asset '
+    row = db.execute('SELECT v.*,a.name FROM versions v JOIN assets a ON a.id=v.asset '
                      'WHERE a.room=? AND a.id=? AND v.num=? AND v.hidden=0', (room,asset,num)).fetchone()
     require(row, 404, 'Version not found.')
     return row, json.loads(row['manifest'])
@@ -351,21 +402,26 @@ def snapshot(db, room, asset, num):
 
 def catalog(db, room):
     return [dict(row) for row in db.execute(
-        'SELECT a.*,v.num,v.size,v.created,v.author,v.lang FROM assets a JOIN versions v ON v.asset=a.id '
+        'SELECT a.id,a.room,a.name,v.kind,v.num,v.size,v.created,v.author,v.lang FROM assets a JOIN versions v ON v.asset=a.id '
         'WHERE a.room=? AND v.num=(SELECT max(num) FROM versions WHERE asset=a.id AND hidden=0) '
         'ORDER BY v.created DESC,a.id DESC', (room,)
     )]
 
 
-def search_paths(db, room, query, category, offset, page_size=SEARCH_PAGE):
+def search_paths(db, room, query, category, offset, page_size=SEARCH_PAGE, links=()):
     query = unicodedata.normalize('NFC', query).casefold()
     items = [item for item in catalog(db, room)
-             if category == 'all' or (item['kind'] == 'code') == (category == 'codes')]
+             if category == 'all' or (category == 'codes' and item['kind'] == 'code')
+             or (category == 'files' and item['kind'] != 'code')]
 
     def matches():
         for item in items:
             if query in item['name'].casefold():
                 yield {**item, 'path': '', 'entry_kind': item['kind']}
+        if category in ('all', 'links'):
+            for item in links:
+                if any(query in unicodedata.normalize('NFC', item[key]).casefold() for key in ('name', 'url', 'host')):
+                    yield item
         for item in items:
             if item['kind'] != 'folder':
                 continue

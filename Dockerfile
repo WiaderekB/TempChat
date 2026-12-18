@@ -10,7 +10,7 @@ RUN pip install --no-cache-dir -r requirements.txt \
     && groupadd --system --gid 10001 tempchat \
     && useradd --system --uid 10001 --gid tempchat --no-create-home tempchat \
     && install -d -o tempchat -g tempchat /data /run/tex
-COPY server.py assets.py tex_worker.py schema.sql ./
+COPY server.py assets.py room_links.py tex_worker.py schema.sql ./
 COPY web/ ./web/
 
 USER tempchat

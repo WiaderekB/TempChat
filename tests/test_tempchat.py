@@ -105,6 +105,88 @@ class TempChatTest(unittest.TestCase):
     def save(self, data, expected=200, client=None):
         return self.call(client or self.ala, expected, 'POST', self.base + 'assets', data)
 
+    def test_links_from_messages_and_captions_are_searchable_and_backfilled(self):
+        base = self.room()
+        address = 'https://example.com/doc?x=1&y=2#part'
+        self.call(self.ala, 200, 'POST', base + 'messages', {
+            'kind': 'text', 'body': f'[Project notes]({address}).\n\n`https://example.com/inline`\n\n'
+                                    '~~~\nhttps://example.com/fenced\n~~~',
+        })
+        self.call(self.ala, 200, 'POST', base + 'messages', {'kind': 'code', 'body': 'https://example.org/code'})
+        packet = make_packet('notes.txt', 'file', {'notes.txt': b'notes'})
+        self.call(self.ala, 200, 'POST', base + 'share', make_share(f'{address} and www.example.org.', packet))
+        catalog = self.call(self.ala, 200, 'GET', base + 'catalog')['links']
+        self.assertEqual([(item['url'], item['name']) for item in catalog], [
+            ('http://www.example.org', 'www.example.org'), (address, 'Project notes'),
+        ])
+        hit = self.call(self.ala, 200, 'GET', base + 'room-search?q=project+notes')['assets']['items'][0]
+        self.assertEqual((hit['entry_kind'], hit['url']), ('link', address))
+        self.assertEqual(self.call(self.ala, 200, 'GET', base + 'search?category=links&q=part')['items'][0]['url'],
+                         address)
+        self.call(self.ola, 401, 'GET', base + 'catalog')
+        with closing(self.app.connect()) as db, db:
+            db.execute('DELETE FROM room_links')
+            db.execute('PRAGMA user_version=0')
+        self.ala.app = App(self.directory, PASSWORD, ORIGIN, sweep=False)
+        self.assertEqual(self.call(self.ala, 200, 'GET', base + 'catalog')['links'], catalog)
+        self.call(self.admin, 200, 'DELETE', '/api/admin/rooms/' + self.code)
+        with closing(self.app.connect()) as db:
+            self.assertEqual(db.execute('SELECT count(*) FROM room_links').fetchone()[0], 0)
+
+    def test_rename_single_and_nested_files_preserves_versions_and_checks_conflicts(self):
+        base = self.room()
+        first = self.save(make_packet('example.txt', 'file', {'example.txt': b'data'}))
+        self.save(make_packet('taken.txt', 'file', {'taken.txt': b'taken'}))
+        url = base + f'assets/{first["asset"]}'
+        self.call(self.ola, 401, 'POST', url + '/1/rename', {'name': 'draft.txt'})
+        self.call(self.ala, 409, 'POST', url + '/1/rename', {'name': 'taken.txt'})
+        self.call(self.ala, 400, 'POST', url + '/1/rename', {'name': '../escape.txt'})
+        self.assertEqual(self.call(self.ala, 200, 'POST', url + '/1/rename', {'name': 'draft.txt'})['num'], 2)
+        self.call(self.ala, 409, 'POST', url + '/1/rename', {'name': 'stale.txt'})
+        self.assertEqual(self.call(self.ala, 200, 'GET', url)['name'], 'draft.txt')
+        for num, name in ((1, 'example.txt'), (2, 'draft.txt')):
+            status, body, headers = self.ala.call('GET', f'{url}/{num}/download')
+            self.assertEqual((status, body), (200, b'data'))
+            self.assertTrue(headers['Content-Disposition'].endswith(name))
+        folder = self.save(make_packet('project', 'folder', {'src/a.txt': b'old', 'src/b.txt': b'keep'}))
+        url = base + f'assets/{folder["asset"]}'
+        action = url + '/1/rename?path=src/a.txt'
+        self.call(self.ala, 409, 'POST', action, {'name': 'b.txt'})
+        saved = self.call(self.ala, 200, 'POST', action, {'name': 'renamed.md'})
+        self.assertEqual((saved['num'], saved['path']), (2, 'src/renamed.md'))
+        self.assertEqual(self.call(self.ala, 200, 'GET', url + '/2/download?path=src/b.txt'), b'keep')
+        self.assertEqual(self.call(self.ala, 200, 'GET', url + '/1/download?path=src/a.txt'), b'old')
+        self.assertEqual(self.call(self.ala, 200, 'GET', url + '/2/download?path=src/renamed.md'), b'old')
+
+    def test_file_and_code_can_replace_each_other_and_restore_the_original_kind(self):
+        base = self.room()
+        file = self.save(make_packet('notes.txt', 'file', {'notes.txt': b'first\nold\n'}))
+        asset = file['asset']
+        url = base + f'assets/{asset}'
+        code = {'kind': 'code', 'asset': asset, 'body': 'first\nnew\n', 'lang': 'python'}
+        self.call(self.ala, 409, 'POST', base + 'messages', code)
+        self.assertEqual(self.call(self.ala, 200, 'POST', base + 'messages', {**code, 'version': 1})['num'], 2)
+        diff = self.call(self.ala, 200, 'GET', url + '/2/changes?path=fragment&format=split')
+        self.assertEqual(diff['blocks'][0][0],
+                         {'before': [1, 'first'], 'after': [1, 'first'], 'changed': False})
+        self.assertEqual(self.call(self.ala, 200, 'GET', base + 'catalog')['codes'][0]['id'], asset)
+        replacement = make_packet('replacement.csv', 'file', {'replacement.csv': b'a,b\n1,2\n'})
+        self.call(self.ala, 400, 'POST', url + '/1/replace', replacement)
+        self.assertEqual(self.call(self.ala, 200, 'POST', url + '/2/replace', replacement)['num'], 3)
+        self.call(self.ala, 409, 'POST', url + '/2/replace', replacement)
+        self.assertEqual(self.call(self.ala, 200, 'GET', url + '/3/preview')['type'], 'table')
+        self.assertEqual(self.call(self.ala, 200, 'GET', url + '/1/download'), b'first\nold\n')
+        self.assertEqual(self.call(self.ala, 200, 'GET', url + '/2/preview')['lang'], 'python')
+        self.assertEqual(self.call(self.ala, 200, 'POST', url + '/2/restore')['num'], 4)
+        same_name = make_packet('notes.txt', 'file', {'notes.txt': b'last'}, 'version')
+        self.assertEqual(self.call(self.ala, 200, 'POST', base + 'share-conflicts', {
+            'items': [{'name': 'notes.txt', 'kind': 'file'}],
+        })['conflicts'], [{'version': True}])
+        attached = self.call(self.ala, 200, 'POST', base + 'share', make_share('', same_name))['attachments'][0]
+        self.assertEqual((attached['asset'], attached['num']), (asset, 5))
+        history = self.call(self.ala, 200, 'GET', url)['history']
+        self.assertEqual([item['kind'] for item in history], ['file', 'code', 'file', 'code', 'file'])
+
     def test_static_pages_and_health(self):
         for path in ('/', '/admin', '/r/001234', '/app.js', '/asset-view.js', '/files.js', '/ui.js', '/style.css',
                      '/markdown.mjs', '/vendor/markdown-it.mjs', '/vendor/fonts/FiraCode-Regular.woff2',
@@ -443,6 +525,7 @@ class TempChatTest(unittest.TestCase):
             database = Path(directory, 'rooms.sqlite3')
             schema = Path(__file__).resolve().parents[1].joinpath('schema.sql').read_text()
             legacy = (schema.replace(", lang TEXT NOT NULL DEFAULT ''", '')
+                      .replace('kind TEXT NOT NULL, UNIQUE(asset,num)', 'UNIQUE(asset,num)')
                       .replace(', sender TEXT, attachments TEXT', '')
                       .replace(', close_at INTEGER, history_id TEXT,\n upload_revision INTEGER NOT NULL DEFAULT 0', '')
                       .replace('\n uploader TEXT, hidden INTEGER NOT NULL DEFAULT 0, visibility_revision INTEGER NOT NULL DEFAULT 0,',
@@ -452,6 +535,8 @@ class TempChatTest(unittest.TestCase):
                 db.executescript(legacy)
                 db.execute('INSERT INTO rooms VALUES(?,?,?,?,?)', ('000001', 'Stary pokój', 24, now, now + 3600))
                 db.execute("INSERT INTO messages VALUES(1,'000001','code','Ala','hello','js',NULL,NULL,?)", (now,))
+                db.execute("INSERT INTO assets VALUES(1,'000001','existing.txt','file')")
+                db.execute("INSERT INTO versions VALUES(1,1,1,'Ala',?,'','{}',0)", (now,))
             app = App(directory, PASSWORD, ORIGIN, sweep=False)
             client = Client(app)
             base = '/api/room/000001/'
@@ -463,6 +548,8 @@ class TempChatTest(unittest.TestCase):
             self.assertEqual(self.call(client, 200, 'GET', base + 'state')['room']['history_id'], joined['history_id'])
             codes = self.call(client, 200, 'GET', base + 'catalog')['codes']
             self.assertEqual([(item['id'], item['num']) for item in codes], [(old['asset'], 1)])
+            files = self.call(client, 200, 'GET', base + 'catalog')['files']
+            self.assertEqual([(item['kind'], item['name']) for item in files], [('file', 'existing.txt')])
 
     def test_file_conflict_history_restore_and_copy(self):
         base = self.room()

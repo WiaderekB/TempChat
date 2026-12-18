@@ -438,9 +438,11 @@ function activateRoom(code, initial) {
 
   function appendMessageText(bubble, data, context) {
     const text = element('div', '', 'msg-text markdown-message');
-    const excerpt = data.body.split('\n').slice(0, 12).join('\n').slice(0, 900).trimEnd();
+    const clipped = data.body.split('\n').slice(0, 12).join('\n').slice(0, 900);
+    const cutWord = /\S$/.test(clipped) && /\S/.test(data.body.charAt(clipped.length));
+    const excerpt = (cutWord ? clipped.replace(/\S+$/, '') : clipped).trimEnd();
     const shortened = excerpt.length < data.body.trimEnd().length;
-    const preview = markdownHtml(shortened ? excerpt : data.body);
+    const preview = markdownHtml(shortened ? excerpt || '…' : data.body);
     text.innerHTML = preview;
     bubble.append(text);
     if (shortened) {
@@ -459,7 +461,7 @@ function activateRoom(code, initial) {
 
   function attachmentLabel({ name, kind, size, num }) {
     const label = element('span', '', 'attachment-label');
-    const metadata = [kind === 'folder' ? 'Folder' : 'File',
+    const metadata = [{ folder: 'Folder', code: 'Code', file: 'File' }[kind],
       typeof size === 'number' ? formatBytes(size) : '', num ? 'v' + num : ''].filter(Boolean);
     label.append(element('strong', name), element('span', metadata.join(' · '), 'attachment-meta'));
     return label;
@@ -695,7 +697,7 @@ function activateRoom(code, initial) {
         const catalog = await request(base + 'catalog');
         if (!alive) return;
         assets.render(catalog);
-        picker.update(catalog.codes);
+        picker.update([...catalog.codes, ...catalog.files.filter(({ kind }) => kind === 'file')]);
         catalogAt = data.last;
         uploadRevision = data.room.upload_revision;
       }
@@ -857,8 +859,23 @@ function activateRoom(code, initial) {
     const data = { kind, body: sent };
     if (kind === 'code') {
       data.lang = language.value;
-      if (target) data.asset = target.id;
-      else data.title = title;
+      const existing = target ?? picker.fileNamed(title);
+      if (existing?.kind === 'file') {
+        const choice = await choose('A file already uses this name', existing.name,
+          [['version', 'Replace with code', 'primary'], ['copy', 'Save as copy', '']]);
+        if (!choice) return;
+        if (choice === 'version') {
+          data.asset = existing.id;
+          data.version = existing.num;
+        } else {
+          data.title = existing.name;
+        }
+      } else if (existing) {
+        data.asset = existing.id;
+        data.version = existing.num;
+      } else {
+        data.title = title;
+      }
     }
     if (attachments.length) {
       sendingAttachments = true;

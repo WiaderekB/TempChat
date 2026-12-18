@@ -1,4 +1,4 @@
-import { $, element, link, request, upload, choose, notify, languageLabel, formatBytes, glyph, run } from './ui.js';
+import { $, element, link, externalLink, request, upload, choose, notify, languageLabel, formatBytes, glyph, run } from './ui.js';
 import { assetBrowser, assetHash } from './asset-view.js';
 
 const MAX_ENTRIES = 10000;
@@ -7,6 +7,7 @@ const MAX_HEADER = 4 * 1024 * 1024;
 const MAX_ATTACHMENTS = 12;
 const GALLERY_PAGE = 60;
 const kindLabels = { folder: 'Folder', file: 'File', code: 'Code' };
+const assetFilters = [['all-tab', 'all'], ['files-tab', 'files'], ['snippets-tab', 'codes'], ['links-tab', 'links']];
 
 function filePackets(files) {
   return Array.from(files, (file) => ({ name: file.name, kind: 'file', entries: [{ path: file.name, file }] }));
@@ -161,11 +162,13 @@ export function assetCover(kind, name) {
 export function resources(base, afterUpload, hideUpload) {
   const viewer = assetBrowser(base, afterUpload, (prefix, name, entries) => request(prefix + '/files', {
     method: 'POST', data: packetBody({ name, kind: 'folder', entries }),
+  }), (prefix, file) => request(prefix + '/replace', {
+    method: 'POST', data: packetBody(filePackets([file])[0]),
   }), hideUpload);
   const list = $('resources');
   const empty = $('assets-empty');
   const more = $('asset-more');
-  let catalog = { files: [], codes: [] };
+  let catalog = { files: [], codes: [], links: [] };
   let tab = 'all';
   let busy = false;
   let rendered;
@@ -188,17 +191,17 @@ export function resources(base, afterUpload, hideUpload) {
     rendered = signature;
     list.replaceChildren();
     setNext();
-    const count = catalog.files.length + catalog.codes.length;
+    const all = [...catalog.files, ...catalog.codes, ...catalog.links];
+    const count = all.length;
     $('asset-count').textContent = count;
     $('asset-count').hidden = !count;
-    $('all-tab').setAttribute('aria-pressed', String(tab === 'all'));
-    $('files-tab').setAttribute('aria-pressed', String(tab === 'files'));
-    $('snippets-tab').setAttribute('aria-pressed', String(tab === 'codes'));
-    const source = tab === 'all' ? [...catalog.files, ...catalog.codes].sort((a, b) => b.created - a.created || b.id - a.id) : catalog[tab];
+    for (const [id, filter] of assetFilters) $(id).setAttribute('aria-pressed', String(tab === filter));
+    const source = tab === 'all' ? all.sort((a, b) => b.created - a.created || b.id - a.id) : catalog[tab];
     showEmpty(source.length ? '' : {
       all: 'No assets yet. Drop files or folders here, or add a code snippet.',
       files: 'No files or folders yet.',
       codes: 'No code snippets yet.',
+      links: 'Links shared in chat appear here.',
     }[tab]);
     showPage(0);
 
@@ -213,6 +216,16 @@ export function resources(base, afterUpload, hideUpload) {
     const fragment = document.createDocumentFragment();
     for (const item of items) {
       const row = element('li');
+      if (item.kind === 'link') {
+        const card = externalLink('', item.url, 'gallery-card gallery-link');
+        const content = element('span', '', 'gallery-card-body');
+        content.append(element('span', item.name, 'gallery-card-title'), element('span', item.url, 'gallery-card-meta'));
+        card.title = item.url;
+        card.append(assetCover('link', item.name), content);
+        row.append(card);
+        fragment.append(row);
+        continue;
+      }
       const card = link('', assetHash({ id: item.id, version: item.num, path: item.path }), 'gallery-card');
       card.setAttribute('aria-label', (item.path ? item.name + '/' + item.path : item.name) + ' · v' + item.num);
       const content = element('span', '', 'gallery-card-body');
@@ -303,7 +316,7 @@ export function resources(base, afterUpload, hideUpload) {
   const pick = uploadPickers($('file-input'), $('folder-input'), queue);
   $('pick-file').addEventListener('click', pick.files);
   $('pick-folder').addEventListener('click', pick.folder);
-  for (const [id, filter] of [['all-tab', 'all'], ['files-tab', 'files'], ['snippets-tab', 'codes']]) {
+  for (const [id, filter] of assetFilters) {
     $(id).addEventListener('click', () => { tab = filter; render(); });
   }
 

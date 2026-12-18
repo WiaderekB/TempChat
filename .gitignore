@@ -2,6 +2,7 @@ ROZMOWA.md
 .env
 .env.*
 data/
+.venv/
 __pycache__/
 *.py[cod]
 .DS_Store

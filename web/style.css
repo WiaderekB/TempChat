@@ -321,6 +321,9 @@ pre { background: #101619; border: 1px solid var(--line); color: #dae8ef; border
 .gallery-add-options { inset: calc(100% + .35rem) 0 auto auto; min-width: 10.25rem; }
 .gallery-add-options button { min-height: 2.25rem; gap: .5rem; padding: .2rem .45rem; }
 .gallery-add-options .glyph { color: var(--accent); }
+.asset-menu[open] summary { color: var(--accent); background: #233c33; border-color: #3e6558; }
+.asset-menu .gallery-add-options { min-width: max-content; }
+.replacement-code { min-height: 9rem; font-family: var(--code); }
 .gallery-drop { display: none; }
 .gallery.dragging { box-shadow: inset 0 0 0 2px var(--accent); }
 .gallery.dragging .gallery-drop { display: block; position: fixed; z-index: 1; inset: auto var(--room-gutter) 1rem; width: max-content; max-width: calc(100% - var(--room-gutter) * 2); margin: auto; padding: .5rem .8rem; pointer-events: none; background: #223b33; color: var(--accent); border: 1px dashed var(--accent); border-radius: .55rem; }
@@ -342,6 +345,9 @@ pre { background: #101619; border: 1px solid var(--line); color: #dae8ef; border
 .gallery-card-top .pill { flex: none; }
 .gallery-card-title { min-width: 0; font-size: .9rem; line-height: 1.35; overflow-wrap: anywhere; }
 .gallery-card-meta { color: var(--muted); font-size: .76rem; font-weight: 400; overflow-wrap: anywhere; }
+.gallery-link .gallery-card-meta { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.room-search-hit[href] .room-search-label { min-width: 0; }
+.room-search-hit[href] .room-search-label .muted { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .gallery-empty { margin: .85rem 0 0; }
 .asset-more { margin: .75rem 1rem; }
 .list-more { padding: .25rem .55rem; }

@@ -15,19 +15,23 @@ The hosted app requires a room invite. Run your own instance to create and manag
 | | What you can do |
 | --- | --- |
 | **Chat** | Write Markdown and drag files or folders into a message with an optional caption. Reopen active rooms from **Recent rooms** in the same browser. |
-| **Room search** | Use the search button in the room header to find messages, code snippets, files, and folder paths from any room view. |
+| **Links** | Web links pasted into chat become clickable and appear under **Assets → Links**. |
+| **Room search** | Use the search button in the room header to find messages, links, code snippets, files, and folder paths from any room view. |
 | **Files and folders** | Search paths, browse a resizable file tree, download individual files or a folder as ZIP, and preview PDFs, Markdown, CSV, and TSV. |
-| **Versions** | Upload a new version or a separate copy when a name is already used. Edit code snippets and UTF-8 files in the browser, compare changes side by side or inline, and restore an earlier revision as a new version. |
+| **Versions** | Rename files or replace a file with a code snippet and vice versa. Edit code snippets and UTF-8 files in the browser, compare changes side by side or inline, and restore an earlier revision as a new version. |
 | **Room controls** | Uploaders and administrators can hide a version and restore it from **Assets → Hidden uploads**. Administrators can close rooms immediately, after a period without participants, or at a scheduled date and time. |
 | **LaTeX** | Compile a `.tex` project or LaTeX snippet to PDF with pdfLaTeX or XeLaTeX when the compiler is enabled. |
 
 ## Run locally
 
-Requires Python 3.12 or later. The development server uses the Python standard library and binds to localhost.
+Requires Python 3.12 or later. The development server binds to localhost.
 
 ```sh
 git clone https://github.com/WiaderekB/TempChat.git
 cd TempChat
+python3 -m venv .venv
+. .venv/bin/activate
+python -m pip install -r requirements.txt
 export ADMIN_PASSWORD="$(openssl rand -hex 24)"
 printf 'Local admin password: %s\n' "$ADMIN_PASSWORD"
 python3 server.py

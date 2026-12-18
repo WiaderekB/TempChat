@@ -1,4 +1,4 @@
-import { $, element, button, link, request, choose, notify, copyText, dateTime, formatBytes,
+import { $, element, button, link, request, choose, present, notify, copyText, dateTime, formatBytes,
   formAction, assetIcons, highlightSource, languageLabel, selectLanguage, iconControl, glyph } from './ui.js';
 import { markdownHtml } from './markdown.mjs';
 
@@ -318,7 +318,7 @@ function diffContent(data, from, version, split) {
   return result;
 }
 
-export function assetBrowser(base, afterWrite, uploadFiles, hideUpload) {
+export function assetBrowser(base, afterWrite, uploadFiles, replaceWithFile, hideUpload) {
   const screen = $('asset-screen');
   const workspace = $('asset-workspace');
   const controls = $('asset-controls');
@@ -503,7 +503,7 @@ export function assetBrowser(base, afterWrite, uploadFiles, hideUpload) {
         route.from = asset.history.find(({ num }) => num < route.version)?.num ?? 0;
       }
       const prefix = url + '/' + route.version;
-      const folder = asset.kind === 'folder';
+      const folder = revision.kind === 'folder';
       const comparing = route.mode === 'changes';
       let index;
       if (folder) {
@@ -552,10 +552,11 @@ export function assetBrowser(base, afterWrite, uploadFiles, hideUpload) {
   }
 
   function renderToolbar() {
-    const { asset, route, prefix, index } = active;
+    const { asset, route, prefix, index, revision } = active;
+    const kind = revision.kind;
     controls.hidden = false;
-    workspace.classList.toggle('single-asset', asset.kind !== 'folder');
-    toggleTree.hidden = asset.kind !== 'folder';
+    workspace.classList.toggle('single-asset', kind !== 'folder');
+    toggleTree.hidden = kind !== 'folder';
     const options = asset.history.map((item) => {
       const option = element('option', versionLabel(item.num) + ' · ' + dateTime(item.created));
       option.value = item.num;
@@ -576,8 +577,8 @@ export function assetBrowser(base, afterWrite, uploadFiles, hideUpload) {
     const selectedFile = node && !node.dir && node.state !== 'removed';
     const download = prefix + '/download' + (selectedFile ? queryPath(route.path) : '');
     actions.replaceChildren(iconControl(link('', download, 'button quiet'), 'download',
-      selectedFile ? 'Download file' : asset.kind === 'folder' ? 'Download ZIP' : 'Download'));
-    if (asset.kind !== 'code' && route.mode !== 'edit') {
+      selectedFile ? 'Download file' : kind === 'folder' ? 'Download ZIP' : 'Download'));
+    if (kind !== 'code' && route.mode !== 'edit') {
       const upload = { asset: asset.id, name: asset.name, num: route.version };
       const style = active.revision.mine ? 'quiet' : 'quiet room-admin-only';
       actions.append(iconControl(button('', () => hideUpload(upload), style), 'eyeOff', 'Hide this version'));
@@ -591,6 +592,104 @@ export function assetBrowser(base, afterWrite, uploadFiles, hideUpload) {
       location.hash = assetHash({ id: route.id, version: saved.num, path: route.path });
       notify('Version restored.');
     }));
+  }
+
+  function writeDialog(title, label, content, save) {
+    const { route } = active;
+    const ticket = generation;
+    const modal = present(title);
+    const form = element('form', '', 'dialog-form');
+    const actions = element('div', '', 'small-actions');
+    const submit = element('button', label, 'primary');
+    submit.type = 'submit';
+    actions.append(button('Cancel', () => modal.el.close()), submit);
+    form.append(...content, actions);
+    modal.body.append(form);
+    formAction(form, async () => {
+      modal.error('');
+      const saved = await save();
+      modal.el.close();
+      assetCache = undefined;
+      treeCache = undefined;
+      afterWrite();
+      if (ticket === generation) {
+        open(route.id, saved.num, saved.path ?? route.path);
+      }
+    }, modal.error);
+  }
+
+  function fieldLabel(label, input, id) {
+    const node = element('label', label);
+    input.id = id;
+    node.htmlFor = id;
+    return node;
+  }
+
+  function renameAsset() {
+    const { asset, route, revision, prefix } = active;
+    const input = element('input');
+    input.required = true;
+    input.maxLength = 255;
+    input.value = route.path.split('/').at(-1) || revision.filename || asset.name;
+    writeDialog('Rename', 'Save name', [fieldLabel('Name', input, 'rename-asset'), input], () =>
+      request(prefix + '/rename' + queryPath(route.path), { method: 'POST', data: { name: input.value } }));
+    input.focus();
+    input.setSelectionRange(0, input.value.lastIndexOf('.') > 0 ? input.value.lastIndexOf('.') : input.value.length);
+  }
+
+  function replaceAsset() {
+    const { route, prefix, revision } = active;
+    const note = element('p', 'Replaces the current version. Earlier versions stay in the history.', 'muted');
+    if (revision.kind === 'code') {
+      const file = element('input');
+      file.type = 'file';
+      file.required = true;
+      writeDialog('Replace with file', 'Save version', [note, fieldLabel('File', file, 'replacement-file'), file],
+        () => replaceWithFile(prefix, file.files[0]));
+      file.focus();
+    } else {
+      const language = $('language').cloneNode(true);
+      const code = element('textarea', '', 'replacement-code');
+      code.required = true;
+      code.maxLength = 64000;
+      code.spellcheck = false;
+      const extension = revision.filename?.split('.').at(-1).toLowerCase();
+      if (extension && Array.from(language.options).some((option) => option.value === extension)) language.value = extension;
+      writeDialog('Replace with code', 'Save version', [note, fieldLabel('Language', language, 'replacement-language'),
+        language, fieldLabel('Code', code, 'replacement-code'), code], () =>
+        request(base + 'messages', { method: 'POST', data: {
+          kind: 'code', asset: route.id, version: route.version, body: code.value, lang: language.value,
+        } }));
+      code.focus();
+    }
+  }
+
+  function assetMenu(nested) {
+    const menu = element('details', '', 'asset-menu gallery-add');
+    const toggle = iconControl(element('summary', '', 'button quiet'), 'more', 'More actions');
+    const panel = element('div', '', 'gallery-add-options');
+    function action(label, icon, run) {
+      return iconControl(button('', () => {
+        menu.open = false;
+        return run();
+      }, 'quiet'), icon, label, true);
+    }
+    panel.append(action('Rename', 'rename', renameAsset));
+    if (!nested && active.revision.kind !== 'folder') {
+      panel.append(active.revision.kind === 'file' ? action('Replace with code', 'code', replaceAsset)
+        : action('Replace with file', 'file', replaceAsset));
+    }
+    menu.append(toggle, panel);
+    menu.addEventListener('keydown', (event) => {
+      if (event.key !== 'Escape' || !menu.open) return;
+      event.preventDefault();
+      menu.open = false;
+      toggle.focus();
+    });
+    menu.addEventListener('focusout', (event) => {
+      if (!menu.contains(event.relatedTarget)) menu.open = false;
+    });
+    return menu;
   }
 
   versionSelect.addEventListener('change', () => {
@@ -775,13 +874,13 @@ export function assetBrowser(base, afterWrite, uploadFiles, hideUpload) {
   }
 
   function renderPath() {
-    const { asset, route } = active;
+    const { asset, route, revision, index } = active;
     const path = $('asset-breadcrumb');
     path.replaceChildren();
     pathActions.replaceChildren();
     const segments = route.path ? route.path.split('/') : [];
     const root = segments.length ? link(asset.name, assetHash({ ...route, path: '' }), 'path-link')
-      : element('span', asset.name, 'path-current');
+      : element('span', revision.filename ?? asset.name, 'path-current');
     path.append(root);
     let parent = '';
     for (const [position, segment] of segments.entries()) {
@@ -793,6 +892,10 @@ export function assetBrowser(base, afterWrite, uploadFiles, hideUpload) {
     }
     if (route.mode !== 'edit' && route.path) {
       pathActions.append(iconControl(button('', () => copyText(route.path, 'Path copied.'), 'quiet'), 'link', 'Copy path'));
+    }
+    if (route.mode === 'preview' && route.version === asset.history[0].num &&
+        (!route.path || !index?.nodes.get(route.path)?.dir)) {
+      pathActions.append(assetMenu(Boolean(route.path)));
     }
   }
 
@@ -821,7 +924,7 @@ export function assetBrowser(base, afterWrite, uploadFiles, hideUpload) {
   }
 
   async function renderContent(ticket) {
-    const { asset, route, prefix, index } = active;
+    const { asset, route, prefix, index, revision } = active;
     const node = index?.nodes.get(route.path);
     if (node?.dir) {
       const list = element('ul', '', 'folder-rows');
@@ -837,7 +940,7 @@ export function assetBrowser(base, afterWrite, uploadFiles, hideUpload) {
 
     if (route.mode === 'changes') {
       content.replaceChildren(element('p', 'Loading comparison…', 'asset-empty'));
-      const path = route.path || (asset.kind === 'code' ? 'fragment' : asset.name);
+      const path = route.path || (revision.kind === 'code' ? 'fragment' : revision.filename);
       const result = await request(prefix + '/changes' + diffQuery(route.from, path));
       if (ticket !== generation) return;
       renderDiff(result, route);
@@ -847,7 +950,7 @@ export function assetBrowser(base, afterWrite, uploadFiles, hideUpload) {
     content.replaceChildren(element('p', 'Loading file…', 'asset-empty'));
     const preview = await request(prefix + (route.mode === 'edit' ? '/edit' : '/preview') + queryPath(route.path));
     if (ticket !== generation) return;
-    const filename = node?.name ?? asset.name;
+    const filename = node?.name ?? revision.filename ?? asset.name;
     const extension = filename.includes('.') ? filename.split('.').at(-1).toLowerCase() : '';
     if (route.mode === 'edit') {
       renderEditor(preview, ticket, extension);
@@ -877,7 +980,7 @@ export function assetBrowser(base, afterWrite, uploadFiles, hideUpload) {
       return;
     }
     const language = preview.lang ?? extension;
-    const markdown = preview.type === 'text' && asset.kind !== 'code' && ['md', 'markdown'].includes(extension);
+    const markdown = preview.type === 'text' && revision.kind !== 'code' && ['md', 'markdown'].includes(extension);
     const table = preview.type === 'table';
     const actions = [];
     const body = element('div', '', 'source-body');
@@ -1011,10 +1114,10 @@ export function assetBrowser(base, afterWrite, uploadFiles, hideUpload) {
   }
 
   function renderEditor(preview, ticket, fileLanguage) {
-    const { asset, route, prefix } = active;
+    const { asset, route, prefix, revision } = active;
     const form = element('form', '', 'asset-editor');
     let language;
-    if (asset.kind === 'code') {
+    if (revision.kind === 'code') {
       language = $('language').cloneNode(true);
       language.id = 'version-language';
       language.setAttribute('aria-label', 'Language');
